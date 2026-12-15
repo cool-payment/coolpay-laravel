@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Laravel ${{ matrix.laravel }} / PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Laravel 10 and 11 no longer get security fixes, and Composer blocks every release that still has
+        # an open advisory (laravel/framework 11.x, nesbot/carbon 2.x for Laravel 10). Those jobs allow
+        # them so the package keeps being tested on the versions it supports.
+        include:
+          - { laravel: '10.*', testbench: '8.*', php: '8.1', insecure: '1' }
+          - { laravel: '10.*', testbench: '8.*', php: '8.3', insecure: '1' }
+          - { laravel: '11.*', testbench: '9.*', php: '8.2', insecure: '1' }
+          - { laravel: '11.*', testbench: '9.*', php: '8.4', insecure: '1' }
+          - { laravel: '12.*', testbench: '10.*', php: '8.2', insecure: '' }
+          - { laravel: '12.*', testbench: '10.*', php: '8.4', insecure: '' }
+    steps:
+      - uses: actions/checkout@v4
+
+      # coolpay-id/coolpay-php is a path repository (../coolpay-php) until it is on Packagist.
+      - uses: actions/checkout@v4
+        with:
+          repository: coolpay-id/coolpay-php
+          path: coolpay-php
+
+      - name: Place coolpay-php next to this package
+        run: mv coolpay-php ../coolpay-php
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: json, curl, mbstring
+          coverage: none
+
+      - name: Install Laravel ${{ matrix.laravel }}
+        env:
+          COMPOSER_NO_SECURITY_BLOCKING: ${{ matrix.insecure }}
+        run: |
+          composer require "illuminate/console:${{ matrix.laravel }}" "illuminate/contracts:${{ matrix.laravel }}" \
+            "illuminate/http:${{ matrix.laravel }}" "illuminate/routing:${{ matrix.laravel }}" \
+            "illuminate/support:${{ matrix.laravel }}" "illuminate/view:${{ matrix.laravel }}" \
+            --no-interaction --no-update
+          composer require --dev "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
+          composer update --prefer-dist --no-interaction --no-progress
+
+      - name: Tests
+        run: vendor/bin/phpunit
