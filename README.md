@@ -10,11 +10,11 @@ Paket Laravel resmi untuk menerima pembayaran CoolPay (QRIS dan Virtual Account)
 
 ## Kebutuhan
 
-- PHP 8.1 atau lebih baru
-- Laravel 10, 11, atau 12
+- PHP 8.2 atau lebih baru (Laravel 13 butuh PHP 8.3)
+- Laravel 12 atau 13
 - Akun merchant CoolPay. Kunci API dan rahasia callback ada di Dashboard CoolPay, menu Integrasi.
 
-Laravel 10 dan 11 sudah tidak mendapat perbaikan keamanan dari Laravel, dan Composer versi baru menolak memasang rilis yang punya catatan keamanan terbuka. Untuk aplikasi baru, pakai Laravel 12.
+Aplikasi dengan Laravel versi lama (10 atau 11, yang sudah tidak mendapat perbaikan keamanan) bisa memakai [coolpay-id/coolpay-php](https://github.com/coolpay-id/coolpay-php) secara langsung: library itu jalan di PHP 7.4 ke atas tanpa ketergantungan Laravel.
 
 ## Instalasi
 
@@ -189,13 +189,7 @@ class MarkOrderPaid
 }
 ```
 
-Laravel 11 dan 12 menemukan listener di `app/Listeners` secara otomatis. Di Laravel 10, daftarkan di `EventServiceProvider`:
-
-```php
-protected $listen = [
-    \CoolPay\Laravel\Events\PaymentSucceeded::class => [\App\Listeners\MarkOrderPaid::class],
-];
-```
+Laravel menemukan listener di `app/Listeners` secara otomatis. Bila penemuan otomatis dimatikan, daftarkan dengan `Event::listen(PaymentSucceeded::class, MarkOrderPaid::class)` di `AppServiceProvider::boot()`.
 
 ### Callback ganda
 
@@ -221,15 +215,13 @@ Route::post('/webhooks/coolpay', function (Request $request) {
 })->middleware('coolpay.signature');
 ```
 
-Middleware ini tidak mencegah callback ganda; itu tugas Anda. Bila rute ada di `routes/web.php`, kecualikan dari CSRF. Laravel 11 dan 12, di `bootstrap/app.php`:
+Middleware ini tidak mencegah callback ganda; itu tugas Anda. Bila rute ada di `routes/web.php`, kecualikan dari CSRF di `bootstrap/app.php`:
 
 ```php
 ->withMiddleware(function (Middleware $middleware) {
     $middleware->validateCsrfTokens(except: ['webhooks/coolpay']);
 })
 ```
-
-Laravel 10: tambahkan `'webhooks/coolpay'` ke `$except` di `app/Http/Middleware/VerifyCsrfToken.php`.
 
 ## Pengujian dengan kunci sandbox
 

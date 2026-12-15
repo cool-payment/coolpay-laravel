@@ -8,6 +8,9 @@ All notable changes to this package are documented here. The format follows
 
 ### Added
 
+- Support for Laravel 12 and 13 on PHP 8.2 or newer (Laravel 13 needs PHP 8.3). Applications on older
+  Laravel versions can use coolpay-id/coolpay-php directly.
+
 - `CoolPayServiceProvider` with package auto-discovery and a publishable `config/coolpay.php`
   (`COOLPAY_SECRET_KEY`, `COOLPAY_CALLBACK_SECRET`, `COOLPAY_MERCHANT_CODE`, `COOLPAY_API_BASE`,
   `COOLPAY_JS_BASE`, timeouts, retries, and the callback route settings).
