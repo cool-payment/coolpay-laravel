@@ -1,0 +1,66 @@
+{
+    "name": "coolpay-id/coolpay-laravel",
+    "description": "Laravel integration for the CoolPay payment gateway: client binding and facade, a signed callback route with events, a Blade popup button, and an artisan check.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["coolpay", "laravel", "payment", "payment gateway", "indonesia", "qris", "virtual account"],
+    "homepage": "https://coolpay.id",
+    "authors": [
+        {
+            "name": "PT Hobicode Teknologi Indonesia",
+            "homepage": "https://coolpay.id"
+        }
+    ],
+    "require": {
+        "php": "^8.1",
+        "coolpay-id/coolpay-php": "^1.0",
+        "illuminate/console": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/contracts": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/http": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/routing": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/support": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/view": "^10.0 || ^11.0 || ^12.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^8.0 || ^9.0 || ^10.0",
+        "phpunit/phpunit": "^10.5 || ^11.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "CoolPay\\Laravel\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CoolPay\\Laravel\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "CoolPay\\Laravel\\CoolPayServiceProvider"
+            ],
+            "aliases": {
+                "CoolPay": "CoolPay\\Laravel\\Facades\\CoolPay"
+            }
+        }
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../coolpay-php",
+            "options": {
+                "symlink": true,
+                "versions": {
+                    "coolpay-id/coolpay-php": "1.0.0"
+                }
+            }
+        }
+    ],
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
