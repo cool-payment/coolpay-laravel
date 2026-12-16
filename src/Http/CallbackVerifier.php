@@ -20,7 +20,8 @@ use Psr\Log\LoggerInterface;
  * route and by the coolpay.signature middleware.
  *
  * Answers, by throwing an HttpResponseException:
- * - 500 when no usable callback secret is configured (CoolPay retries);
+ * - 500 when COOLPAY_CALLBACK_SECRET is missing or malformed (CoolPay retries). A malformed optional
+ *   COOLPAY_CALLBACK_SECRET_OTHER_MODE is logged and left out, so payments of the active mode still verify;
  * - 401 when no configured secret verifies, 400 for a malformed body;
  * - 200 `{"received":true,"ignored":...}` for a verified callback that must not touch an order: one of the mode
  *   the app is not using (`other_mode`), one whose `sandbox` flag disagrees with the secret that signed it
@@ -90,7 +91,7 @@ final class CallbackVerifier
     }
 
     /**
-     * The configured callback secrets, the active mode's first.
+     * The usable callback secrets, the active mode's first.
      *
      * @return non-empty-list<string>
      */
@@ -101,17 +102,22 @@ final class CallbackVerifier
             $this->logger->error('CoolPay callback refused: COOLPAY_CALLBACK_SECRET is not set.');
             throw self::notConfigured();
         }
-        $secrets = [trim($primary)];
+        // secretMode() is null for a secret without a mode prefix or with whitespace inside: neither can verify.
+        if (Webhook::secretMode($primary) === null) {
+            $this->logger->error('CoolPay callback refused: COOLPAY_CALLBACK_SECRET does not start with cp_test_whsec_ or cp_live_whsec_, or has whitespace inside.');
+            throw self::notConfigured();
+        }
+        $secrets = [Webhook::normalizeSecret($primary)];
+
         $other = $this->config->get('coolpay.callback_secret_other_mode');
         if (is_string($other) && trim($other) !== '') {
-            $secrets[] = trim($other);
-        }
-        foreach ($secrets as $index => $secret) {
-            if (Webhook::secretMode($secret) === null) {
-                $this->logger->error('CoolPay callback refused: '
-                    . ($index === 0 ? 'COOLPAY_CALLBACK_SECRET' : 'COOLPAY_CALLBACK_SECRET_OTHER_MODE')
-                    . ' does not start with cp_test_whsec_ or cp_live_whsec_.');
-                throw self::notConfigured();
+            if (Webhook::secretMode($other) === null) {
+                // Optional: a broken value must not stop the payments of the active mode. Logged on every callback
+                // until fixed; coolpay:check warns too.
+                $this->logger->error('CoolPay: COOLPAY_CALLBACK_SECRET_OTHER_MODE does not start with cp_test_whsec_ or cp_live_whsec_, '
+                    . 'or has whitespace inside. It is not used: callbacks of the other mode are answered 401 until it is fixed.');
+            } else {
+                $secrets[] = Webhook::normalizeSecret($other);
             }
         }
 

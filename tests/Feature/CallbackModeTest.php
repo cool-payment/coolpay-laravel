@@ -145,16 +145,56 @@ final class CallbackModeTest extends TestCase
         Log::shouldHaveReceived('warning')->once();
     }
 
-    public function testAMalformedCallbackSecretIsAConfigurationError(): void
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function brokenSecrets(): array
     {
-        config(['coolpay.callback_secret_other_mode' => 'whsec_without_mode']);
+        return [
+            'no mode prefix' => ['whsec_without_mode'],
+            'whitespace inside' => ["cp_live_whsec_fake live secret"],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('brokenSecrets')]
+    public function testABrokenOtherModeSecretNeverStopsPaymentsOfTheActiveMode(string $broken): void
+    {
+        config(['coolpay.callback_secret_other_mode' => $broken]);
+        $this->fakeEvents();
+        Log::spy();
+
+        $this->sendCallback($this->callbackBody())->assertOk()->assertExactJson(['received' => true]);
+
+        Event::assertDispatchedTimes(PaymentSucceeded::class, 1);
+        Log::shouldHaveReceived('error')->withArgs(
+            static fn (string $message): bool => str_starts_with($message, 'CoolPay: COOLPAY_CALLBACK_SECRET_OTHER_MODE does not start with')
+                && !str_contains($message, $broken)
+        )->once();
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('brokenSecrets')]
+    public function testABrokenCallbackSecretIsAConfigurationErrorThatCoolPayRetries(string $broken): void
+    {
+        config(['coolpay.callback_secret' => $broken, 'coolpay.callback_secret_other_mode' => self::LIVE_CALLBACK_SECRET]);
         $this->fakeEvents();
         Log::spy();
 
         $this->sendCallback($this->callbackBody())->assertStatus(500)->assertExactJson(['error' => 'not_configured']);
 
         $this->assertNoEvents();
-        Log::shouldHaveReceived('error')->with('CoolPay callback refused: COOLPAY_CALLBACK_SECRET_OTHER_MODE does not start with cp_test_whsec_ or cp_live_whsec_.')->once();
+        Log::shouldHaveReceived('error')->with('CoolPay callback refused: COOLPAY_CALLBACK_SECRET does not start with cp_test_whsec_ or cp_live_whsec_, or has whitespace inside.')->once();
+    }
+
+    public function testALineBreakAfterTheSecretsDoesNotBreakVerification(): void
+    {
+        config(['coolpay.callback_secret' => self::CALLBACK_SECRET . "\r\n", 'coolpay.callback_secret_other_mode' => self::LIVE_CALLBACK_SECRET . "\n"]);
+        $this->fakeEvents();
+
+        $this->sendCallback($this->callbackBody())->assertOk()->assertExactJson(['received' => true]);
+        $live = $this->liveBody();
+        $this->sendCallback($live, Webhook::computeSignature($live, self::LIVE_CALLBACK_SECRET))->assertOk()->assertJson(['ignored' => 'other_mode']);
+
+        Event::assertDispatchedTimes(PaymentSucceeded::class, 1);
     }
 
     public function testWithoutASecretKeyTheModeComesFromTheCallbackSecret(): void
