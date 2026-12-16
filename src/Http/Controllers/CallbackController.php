@@ -20,6 +20,9 @@ use Psr\Log\LoggerInterface;
  * POST {coolpay.callback.path}: verifies the callback, fires PaymentSucceeded, PaymentFailed, or
  * PaymentExpired once per (reference, status), and answers 200.
  *
+ * PaymentFailed and PaymentExpired are not fired for a reference this app has already seen PAID
+ * (within the dedupe TTL): a late FAILED or EXPIRED never reaches listeners after the payment.
+ *
  * A listener that throws makes the answer 500 and releases the (reference, status) mark, so
  * CoolPay's retry fires the listeners again.
  */
@@ -55,7 +58,16 @@ final class CallbackController
         }
 
         $store = $this->cache->store($this->config->get('coolpay.callback.cache_store') ?: null);
-        $key = 'coolpay:callback:' . sha1($payload['reference'] . '|' . $payload['status']);
+        if ($eventClass !== PaymentSucceeded::class && $store->has(self::markKey($payload['reference'], Webhook::STATUS_PAID))) {
+            $this->logger->info('CoolPay callback ignored: the reference was already paid.', [
+                'event' => $payload['event'],
+                'reference' => $payload['reference'],
+            ]);
+
+            return new JsonResponse(['received' => true, 'ignored' => 'already_paid']);
+        }
+
+        $key = self::markKey($payload['reference'], $payload['status']);
         $ttl = max(60, (int) $this->config->get('coolpay.callback.dedupe_ttl', 604800));
         if (!$store->add($key, time(), $ttl)) {
             return new JsonResponse(['received' => true, 'duplicate' => true]);
@@ -70,5 +82,11 @@ final class CallbackController
         }
 
         return new JsonResponse(['received' => true]);
+    }
+
+    /** Cache key of the (reference, status) mark. */
+    private static function markKey(string $reference, string $status): string
+    {
+        return 'coolpay:callback:' . sha1($reference . '|' . $status);
     }
 }

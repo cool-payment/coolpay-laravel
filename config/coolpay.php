@@ -8,8 +8,15 @@ return [
     |--------------------------------------------------------------------------
     |
     | The secret key (cp_test_sk_... for sandbox, cp_live_sk_... for live) and the
-    | callback secret (cp_test_whsec_... or cp_live_whsec_...) from the CoolPay
-    | Dashboard, Integrasi. Keep both in .env only.
+    | callback secret of the same mode (cp_test_whsec_... or cp_live_whsec_...)
+    | from the CoolPay Dashboard, Integrasi. Keep them in .env only.
+    |
+    | callback_secret_other_mode (optional, recommended): the callback secret of
+    | the other mode. Sandbox and live share one callback URL and one ordered
+    | delivery queue, so a callback of the mode you are not using must be
+    | answered 200 (ignored), not 401: a refused callback is retried for about an
+    | hour and holds every later one. With this secret such callbacks verify and
+    | are ignored without firing events.
     |
     */
 
@@ -17,8 +24,11 @@ return [
 
     'callback_secret' => env('COOLPAY_CALLBACK_SECRET'),
 
+    'callback_secret_other_mode' => env('COOLPAY_CALLBACK_SECRET_OTHER_MODE'),
+
     /*
-    | Optional: when set, a callback whose merchant_code differs is refused.
+    | Optional: when set, a verified callback whose merchant_code differs is
+    | logged and answered 200 without firing events.
     */
 
     'merchant_code' => env('COOLPAY_MERCHANT_CODE'),

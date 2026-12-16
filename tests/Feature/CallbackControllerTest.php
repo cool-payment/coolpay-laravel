@@ -10,6 +10,7 @@ use CoolPay\Laravel\Events\PaymentFailed;
 use CoolPay\Laravel\Events\PaymentSucceeded;
 use CoolPay\Laravel\Tests\TestCase;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 final class CallbackControllerTest extends TestCase
@@ -194,17 +195,84 @@ final class CallbackControllerTest extends TestCase
         $this->assertNoCoolPayEvent();
     }
 
-    public function testMerchantCodeIsCheckedWhenConfigured(): void
+    public function testAnotherMerchantCodeIsAcknowledgedWithoutFiringEvents(): void
     {
         config(['coolpay.merchant_code' => 'MRC-1000001']);
         Event::fake([PaymentSucceeded::class]);
+        Log::spy();
 
-        $this->sendCallback($this->callbackBody(['merchant_code' => 'MRC-9999999']))->assertStatus(400)->assertExactJson(['error' => 'merchant_mismatch']);
-        $this->sendCallback($this->callbackBody(['reference' => 'TEST-0009', 'merchant_code' => null]))->assertStatus(400);
+        // A verified callback that cannot be applied is answered 200: a refusal would be retried for an hour
+        // and hold every later callback in the merchant's queue.
+        $this->sendCallback($this->callbackBody(['merchant_code' => 'MRC-9999999']))
+            ->assertOk()
+            ->assertExactJson(['received' => true, 'ignored' => 'merchant_mismatch']);
+        $this->sendCallback($this->callbackBody(['reference' => 'TEST-0009', 'merchant_code' => null]))
+            ->assertOk()
+            ->assertExactJson(['received' => true, 'ignored' => 'merchant_mismatch']);
         Event::assertNotDispatched(PaymentSucceeded::class);
+        Log::shouldHaveReceived('warning')->with('CoolPay callback ignored: merchant_code does not match COOLPAY_MERCHANT_CODE.', \Mockery::on(
+            static fn (array $context): bool => $context['reference'] === 'TEST-0007'
+        ))->once();
 
         $this->sendCallback($this->callbackBody())->assertOk();
         Event::assertDispatchedTimes(PaymentSucceeded::class, 1);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function lateStatuses(): array
+    {
+        return [
+            'failed' => ['payment.failed', 'FAILED'],
+            'expired' => ['payment.expired', 'EXPIRED'],
+        ];
+    }
+
+    #[DataProvider('lateStatuses')]
+    public function testAFailedOrExpiredCallbackAfterPaidFiresNothing(string $event, string $status): void
+    {
+        $this->fakeCoolPayEvents();
+
+        $this->sendCallback($this->callbackBody())->assertOk();
+        $this->sendCallback($this->callbackBody(['event' => $event, 'status' => $status, 'paid_at' => null]))
+            ->assertOk()
+            ->assertExactJson(['received' => true, 'ignored' => 'already_paid']);
+
+        Event::assertDispatchedTimes(PaymentSucceeded::class, 1);
+        Event::assertNotDispatched(PaymentFailed::class);
+        Event::assertNotDispatched(PaymentExpired::class);
+    }
+
+    public function testAFailedCallbackBeforePaidOrForAnotherReferenceStillFires(): void
+    {
+        $this->fakeCoolPayEvents();
+
+        $this->sendCallback($this->callbackBody(['event' => 'payment.failed', 'status' => 'FAILED', 'paid_at' => null]))->assertOk()->assertExactJson(['received' => true]);
+        $this->sendCallback($this->callbackBody())->assertOk()->assertExactJson(['received' => true]);
+        $this->sendCallback($this->callbackBody(['reference' => 'TEST-0008', 'event' => 'payment.expired', 'status' => 'EXPIRED', 'paid_at' => null]))
+            ->assertOk()
+            ->assertExactJson(['received' => true]);
+
+        Event::assertDispatchedTimes(PaymentFailed::class, 1);
+        Event::assertDispatchedTimes(PaymentSucceeded::class, 1);
+        Event::assertDispatchedTimes(PaymentExpired::class, 1);
+    }
+
+    public function testAPaidMarkReleasedByAFailingListenerDoesNotHideALaterFailure(): void
+    {
+        Event::listen(PaymentSucceeded::class, static function (): void {
+            throw new \RuntimeException('database is down');
+        });
+        $failed = 0;
+        Event::listen(PaymentFailed::class, static function () use (&$failed): void {
+            $failed++;
+        });
+
+        $this->sendCallback($this->callbackBody())->assertStatus(500);
+        $this->sendCallback($this->callbackBody(['event' => 'payment.failed', 'status' => 'FAILED', 'paid_at' => null]))->assertOk();
+
+        $this->assertSame(1, $failed);
     }
 
     public function testWithoutACallbackSecretEveryCallbackIsRefused(): void

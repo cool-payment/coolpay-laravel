@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CoolPay\Laravel\Http;
 
+use CoolPay\Client;
 use CoolPay\Exception\SignatureVerificationException;
 use CoolPay\Exception\UnexpectedValueException;
 use CoolPay\Webhook;
@@ -14,13 +15,25 @@ use Illuminate\Http\Request;
 use Psr\Log\LoggerInterface;
 
 /**
- * Verifies a callback request: the signature on the raw body, the body shape, and optionally the
- * merchant code. Used by the package route and by the coolpay.signature middleware.
+ * Verifies a callback request: the signature on the raw body (against the callback secret and, when set, the
+ * other mode's callback secret), the body shape, the mode, and optionally the merchant code. Used by the package
+ * route and by the coolpay.signature middleware.
+ *
+ * Answers, by throwing an HttpResponseException:
+ * - 500 when no usable callback secret is configured (CoolPay retries);
+ * - 401 when no configured secret verifies, 400 for a malformed body;
+ * - 200 `{"received":true,"ignored":...}` for a verified callback that must not touch an order: one of the mode
+ *   the app is not using (`other_mode`), one whose `sandbox` flag disagrees with the secret that signed it
+ *   (`mode_mismatch`), or one for another merchant code (`merchant_mismatch`). Sandbox and live share one callback
+ *   URL and one ordered queue, so refusing these would hold every later callback for about an hour.
  */
 final class CallbackVerifier
 {
     /** Request attribute that holds the verified payload. */
     public const ATTRIBUTE = 'coolpay_callback';
+
+    /** Request attribute that holds the mode of the verified callback (`sandbox` or `live`). */
+    public const MODE_ATTRIBUTE = 'coolpay_callback_mode';
 
     public function __construct(private readonly Config $config, private readonly LoggerInterface $logger)
     {
@@ -29,7 +42,7 @@ final class CallbackVerifier
     /**
      * @return array<string, mixed> the decoded callback
      *
-     * @throws HttpResponseException 500 without a callback secret, 401 for a bad signature, 400 for a malformed body
+     * @throws HttpResponseException see the class description
      */
     public function verify(Request $request): array
     {
@@ -38,14 +51,13 @@ final class CallbackVerifier
             return $existing;
         }
 
-        $secret = $this->config->get('coolpay.callback_secret');
-        if (!is_string($secret) || $secret === '') {
-            $this->logger->error('CoolPay callback refused: COOLPAY_CALLBACK_SECRET is not set.');
-            throw new HttpResponseException(new JsonResponse(['error' => 'not_configured'], 500));
-        }
+        $secrets = $this->secrets();
+        $activeMode = $this->activeMode($secrets[0]);
 
+        $rawBody = $request->getContent();
+        $signature = $request->headers->get(Webhook::SIGNATURE_HEADER);
         try {
-            $payload = Webhook::constructEvent($request->getContent(), $request->headers->get(Webhook::SIGNATURE_HEADER), $secret);
+            $payload = Webhook::constructEvent($rawBody, $signature, $secrets);
         } catch (SignatureVerificationException $e) {
             $this->logger->warning('CoolPay callback refused: ' . $e->getMessage());
             throw new HttpResponseException(new JsonResponse(['error' => 'invalid_signature'], 401));
@@ -54,16 +66,84 @@ final class CallbackVerifier
             throw new HttpResponseException(new JsonResponse(['error' => 'malformed'], 400));
         }
 
+        $mode = (string) Webhook::verify($rawBody, $signature, $secrets);
+        $context = ['reference' => $payload['reference'], 'event' => $payload['event'], 'mode' => $mode];
+        if ($mode !== $activeMode) {
+            $this->logger->info('CoolPay callback ignored: it belongs to the ' . $mode . ' mode and this app uses the ' . $activeMode . ' key.', $context);
+            throw self::ignored('other_mode');
+        }
+        if (Webhook::eventMode($payload) !== $mode) {
+            $this->logger->warning('CoolPay callback ignored: its sandbox flag does not match the ' . $mode . ' callback secret that signed it.', $context);
+            throw self::ignored('mode_mismatch');
+        }
+
         $merchantCode = $this->config->get('coolpay.merchant_code');
         if (is_string($merchantCode) && $merchantCode !== '' && ($payload['merchant_code'] ?? null) !== $merchantCode) {
-            $this->logger->warning('CoolPay callback refused: merchant_code does not match COOLPAY_MERCHANT_CODE.', [
-                'reference' => $payload['reference'],
-            ]);
-            throw new HttpResponseException(new JsonResponse(['error' => 'merchant_mismatch'], 400));
+            $this->logger->warning('CoolPay callback ignored: merchant_code does not match COOLPAY_MERCHANT_CODE.', $context);
+            throw self::ignored('merchant_mismatch');
         }
 
         $request->attributes->set(self::ATTRIBUTE, $payload);
+        $request->attributes->set(self::MODE_ATTRIBUTE, $mode);
 
         return $payload;
+    }
+
+    /**
+     * The configured callback secrets, the active mode's first.
+     *
+     * @return non-empty-list<string>
+     */
+    private function secrets(): array
+    {
+        $primary = $this->config->get('coolpay.callback_secret');
+        if (!is_string($primary) || trim($primary) === '') {
+            $this->logger->error('CoolPay callback refused: COOLPAY_CALLBACK_SECRET is not set.');
+            throw self::notConfigured();
+        }
+        $secrets = [trim($primary)];
+        $other = $this->config->get('coolpay.callback_secret_other_mode');
+        if (is_string($other) && trim($other) !== '') {
+            $secrets[] = trim($other);
+        }
+        foreach ($secrets as $index => $secret) {
+            if (Webhook::secretMode($secret) === null) {
+                $this->logger->error('CoolPay callback refused: '
+                    . ($index === 0 ? 'COOLPAY_CALLBACK_SECRET' : 'COOLPAY_CALLBACK_SECRET_OTHER_MODE')
+                    . ' does not start with cp_test_whsec_ or cp_live_whsec_.');
+                throw self::notConfigured();
+            }
+        }
+
+        return $secrets;
+    }
+
+    /**
+     * The mode this app runs in: the mode of COOLPAY_SECRET_KEY, or of COOLPAY_CALLBACK_SECRET when no key is set.
+     */
+    private function activeMode(string $primarySecret): string
+    {
+        $key = $this->config->get('coolpay.secret_key');
+        if (is_string($key)) {
+            $key = trim($key);
+            if (str_starts_with($key, 'cp_live_sk_')) {
+                return Client::MODE_LIVE;
+            }
+            if (str_starts_with($key, 'cp_test_sk_')) {
+                return Client::MODE_SANDBOX;
+            }
+        }
+
+        return (string) Webhook::secretMode($primarySecret);
+    }
+
+    private static function ignored(string $reason): HttpResponseException
+    {
+        return new HttpResponseException(new JsonResponse(['received' => true, 'ignored' => $reason]));
+    }
+
+    private static function notConfigured(): HttpResponseException
+    {
+        return new HttpResponseException(new JsonResponse(['error' => 'not_configured'], 500));
     }
 }
