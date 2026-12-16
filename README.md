@@ -26,12 +26,17 @@ Paket terdaftar otomatis (package auto-discovery). Tambahkan kunci ke `.env`:
 
 ```dotenv
 COOLPAY_SECRET_KEY=cp_test_sk_...
+# Callback secret dengan mode yang sama dengan kunci di atas
 COOLPAY_CALLBACK_SECRET=cp_test_whsec_...
-# Opsional: tolak callback yang merchant_code-nya bukan milik Anda
+# Disarankan: callback secret mode lainnya (di sini live)
+COOLPAY_CALLBACK_SECRET_OTHER_MODE=cp_live_whsec_...
+# Opsional: abaikan callback yang merchant_code-nya bukan milik Anda
 COOLPAY_MERCHANT_CODE=MRC-...
 ```
 
-Kunci `cp_test_sk_...` adalah kunci sandbox, `cp_live_sk_...` kunci live. Simpan keduanya hanya di `.env`, jangan di kode atau di repositori.
+Kunci `cp_test_sk_...` adalah kunci sandbox, `cp_live_sk_...` kunci live. Simpan semuanya hanya di `.env`, jangan di kode atau di repositori.
+
+Sandbox dan live memakai **satu** URL callback dan **satu** antrean pengiriman berurutan per merchant. Callback yang dijawab selain 2xx diulang sampai sekitar satu jam dan menahan semua callback sesudahnya, termasuk callback live. Dengan `COOLPAY_CALLBACK_SECRET_OTHER_MODE`, callback dari mode yang tidak sedang dipakai tetap terverifikasi lalu dijawab 200 dan diabaikan, bukan ditolak 401. Saat pindah ke live, tukar isinya: kunci dan `COOLPAY_CALLBACK_SECRET` menjadi milik live, `COOLPAY_CALLBACK_SECRET_OTHER_MODE` menjadi callback secret sandbox.
 
 Bila ingin mengubah konfigurasi lain, terbitkan berkasnya:
 
@@ -48,22 +53,24 @@ php artisan coolpay:check
 ```text
 Mode      : sandbox
 API       : https://api.coolpay.id
-Callback  : secret is set
+Callback  : secret is set (sandbox)
+Other mode: secret is set (live)
 Route     : POST https://toko-anda.test/coolpay/callback
 Methods   : 7 (7 available: va_bca, va_mandiri, va_bni, va_bri, va_permata, va_cimb, qris)
 
    INFO  CoolPay is reachable and the key works.
 ```
 
-Perintah ini tidak pernah menampilkan kunci Anda.
+Perintah ini tidak pernah menampilkan kunci Anda. Perintah ini memberi peringatan bila `COOLPAY_CALLBACK_SECRET` bukan untuk mode yang sama dengan kunci, bila `COOLPAY_CALLBACK_SECRET_OTHER_MODE` kosong atau bermode sama, dan bila sebuah secret tidak diawali `cp_test_whsec_` atau `cp_live_whsec_`.
 
 ## Konfigurasi
 
 | Variabel `.env` | Bawaan | Keterangan |
 |---|---|---|
 | `COOLPAY_SECRET_KEY` | (wajib) | Kunci rahasia API, `cp_test_sk_...` atau `cp_live_sk_...` |
-| `COOLPAY_CALLBACK_SECRET` | (wajib untuk callback) | Rahasia callback, `cp_test_whsec_...` atau `cp_live_whsec_...` |
-| `COOLPAY_MERCHANT_CODE` | kosong | Bila diisi, callback dengan `merchant_code` lain ditolak |
+| `COOLPAY_CALLBACK_SECRET` | (wajib untuk callback) | Rahasia callback dengan mode yang sama dengan kunci, `cp_test_whsec_...` atau `cp_live_whsec_...` |
+| `COOLPAY_CALLBACK_SECRET_OTHER_MODE` | kosong (disarankan diisi) | Rahasia callback mode lainnya. Callback mode itu dijawab 200 dan diabaikan, bukan 401 |
+| `COOLPAY_MERCHANT_CODE` | kosong | Bila diisi, callback dengan `merchant_code` lain dicatat, dijawab 200, dan tidak memicu event |
 | `COOLPAY_API_BASE` | `https://api.coolpay.id` | Alamat Merchant API |
 | `COOLPAY_JS_BASE` | `https://coolpay.id` | Asal skrip popup `/v1/coolpay.js` |
 | `COOLPAY_TIMEOUT` | `30` | Batas waktu permintaan, detik |
@@ -78,18 +85,21 @@ Isi URL callback di Dashboard CoolPay, menu Integrasi, dengan alamat lengkap rut
 
 ## Membuat sesi checkout
 
-Buat sesi di server, lalu kirim `token`-nya ke halaman. Pakai idempotency key yang stabil untuk pesanan dan nominal yang sama: bila permintaan diulang (muat ulang halaman, jaringan putus, klik ganda), CoolPay mengembalikan sesi yang sama, bukan sesi kedua.
+Buat sesi di server, lalu kirim `token`-nya ke halaman. Simpan sesinya bersama pesanan dan pakai lagi selama masih bisa dibayar: CoolPay menyimpan jawaban sebuah idempotency key selama 24 jam, jadi kunci yang hanya berisi pesanan dan nominal akan mengembalikan sesi lama yang sudah kedaluwarsa.
+
+`CoolPay\Laravel\CheckoutSessions` mengurus ini. Sesi tersimpan dipakai lagi selama nominal dan mode kuncinya sama dan sisa waktunya minimal 20 menit (QRIS butuh 15 menit). Selain itu dibuat sesi baru dengan idempotency key `order-<pesanan>-<nominal>-<percobaan>`, percobaannya satu lebih tinggi dari yang tersimpan.
 
 ```php
 use App\Models\Order;
-use CoolPay\Client;
+use CoolPay\Laravel\CheckoutSessions;
 use CoolPay\Util\CheckoutItems;
 
 class CheckoutController extends Controller
 {
-    public function show(Order $order, Client $coolpay)
+    public function show(Order $order, CheckoutSessions $sessions)
     {
-        $session = $coolpay->checkoutSessions->create([
+        // coolpay_session: kolom json dengan cast 'array' di model Order
+        $session = $sessions->forOrder($order->number, [
             'merchant_ref' => $order->number,           // nomor pesanan Anda
             'amount' => $order->total,                   // rupiah bulat, misalnya 75000
             'items' => CheckoutItems::build(
@@ -103,22 +113,22 @@ class CheckoutController extends Controller
                 'Pesanan ' . $order->number
             ),
             'expires_in' => 3600,
-        ], [
-            'idempotency_key' => 'order-' . $order->number . '-' . $order->total,
-        ]);
+        ], $order->coolpay_session);
 
-        $order->update(['coolpay_session_id' => $session['id']]);
+        $order->update(['coolpay_session' => $session]); // id, token, amount, mode, expires_at, attempt
 
         return view('checkout', ['order' => $order, 'token' => $session['token']]);
     }
 }
 ```
 
-Lewat facade hasilnya sama: `CoolPay::checkoutSessions()->create([...], [...])`.
+`forOrder()` mengembalikan array berisi `id`, `token`, `amount`, `mode`, `expires_at`, `attempt`, dan `reused`. Simpan array itu dan berikan lagi sebagai argumen ketiga pada panggilan berikutnya. Argumen keempat mengganti awalan kunci (bawaan `order`), misalnya bila satu akun CoolPay dipakai beberapa aplikasi.
+
+Bila Anda memanggil `$coolpay->checkoutSessions->create()` sendiri (atau lewat facade `CoolPay::checkoutSessions()`), ikuti aturan yang sama: simpan sesi, pakai lagi selama minimal 20 menit tersisa, dan buat kunci baru dengan nomor percobaan bila tidak.
 
 Catatan:
 
-- Bila nominal pesanan berubah, pakai idempotency key baru. Kunci yang sama dengan isi berbeda ditolak (`ValidationException`).
+- Bila nominal pesanan berubah, `forOrder()` membuat sesi baru dengan kunci baru. Kunci yang sama dengan isi berbeda ditolak (`ValidationException`).
 - `expires_in` minimal 600 detik, tetapi virtual account butuh sisa waktu sesi minimal 10 menit dan QRIS 15 menit saat pelanggan memilih metode. Pakai nilai yang longgar, misalnya 3600.
 - Bila muncul `CoolPay\Exception\ConflictException`, permintaan pertama dengan kunci yang sama masih diproses. Coba lagi beberapa detik kemudian dengan idempotency key yang **sama**.
 - Daftar error lengkap, utilitas `Money`, `Phone`, dan `CheckoutItems`, serta rute API lain ada di README coolpay-php.
@@ -159,10 +169,12 @@ Untuk mengubah tampilan tombol, terbitkan view-nya: `php artisan vendor:publish 
 
 Paket mendaftarkan `POST /coolpay/callback` (nama rute `coolpay.callback`) di luar grup middleware `web`, jadi rute ini tidak butuh token CSRF. Untuk setiap callback, paket:
 
-1. memeriksa tanda tangan `X-CoolPay-Signature` atas isi mentah permintaan, lalu menjawab 401 bila tidak cocok;
-2. menjawab 400 bila isinya rusak, atau bila `merchant_code` tidak sama dengan `COOLPAY_MERCHANT_CODE` (bila diisi);
+1. memeriksa tanda tangan `X-CoolPay-Signature` atas isi mentah permintaan dengan `COOLPAY_CALLBACK_SECRET` dan `COOLPAY_CALLBACK_SECRET_OTHER_MODE`, lalu menjawab 401 bila tidak ada yang cocok, atau 400 bila isinya rusak;
+2. mengabaikan (mencatat di log dan menjawab 200 dengan `{"received":true,"ignored":...}`, tanpa event) callback yang sah tetapi tidak boleh menyentuh pesanan: callback dari mode yang tidak sedang dipakai (`other_mode`), callback yang field `sandbox`-nya tidak sesuai dengan secret yang menandatanganinya (`mode_mismatch`), dan callback dengan `merchant_code` lain bila `COOLPAY_MERCHANT_CODE` diisi (`merchant_mismatch`);
 3. memicu event sesuai `event`: `payment.succeeded` menjadi `PaymentSucceeded`, `payment.failed` menjadi `PaymentFailed`, `payment.expired` menjadi `PaymentExpired`;
 4. menjawab 200. Event yang tidak dikenal juga dijawab 200 tanpa memicu apa pun.
+
+Mode aplikasi mengikuti `COOLPAY_SECRET_KEY` (`cp_test_sk_` sandbox, `cp_live_sk_` live). Jawaban 500 hanya muncul bila callback secret belum diisi atau tidak diawali `cp_test_whsec_`/`cp_live_whsec_`, atau bila listener Anda melempar exception: itu kesalahan yang memang perlu diulang CoolPay.
 
 Ketiga event turunan dari `CoolPay\Laravel\Events\CallbackReceived` dan membawa isi callback di `$event->payload`, ditambah pembantu `reference()`, `status()`, `merchantRef()`, `amount()`, dan `isSandbox()`.
 
@@ -197,7 +209,7 @@ CoolPay mengirim ulang callback bila server Anda tidak menjawab 2xx, dan Anda ju
 
 Penanda ini hanya lapisan pertama. Listener Anda **tetap harus idempoten** dan tidak boleh menandai pesanan lunas dua kali: cache bisa dikosongkan, store `array` tidak menyimpan apa pun antar permintaan, dan satu pesanan bisa punya beberapa tagihan (`reference`) bila pelanggan berganti metode. Pakai store cache yang tahan lama (`file`, `database`, atau `redis`), dan ubah status pesanan dengan syarat seperti contoh di atas.
 
-`PaymentFailed` atau `PaymentExpired` bisa datang untuk tagihan lama setelah pesanan dibayar dengan tagihan lain. Abaikan keduanya bila pesanan sudah lunas.
+Paket tidak memicu `PaymentFailed` atau `PaymentExpired` untuk `reference` yang sudah tercatat `PAID` di cache (selama `COOLPAY_CALLBACK_DEDUPE_TTL`); jawabannya `{"received":true,"ignored":"already_paid"}`. Kedua event itu tetap bisa datang untuk tagihan **lain** dari pesanan yang sama (pelanggan berganti metode), atau setelah cache dikosongkan. Karena itu listener Anda tetap harus mengabaikan keduanya bila pesanan sudah lunas.
 
 Listener yang memakai `ShouldQueue` berjalan setelah CoolPay menerima jawaban 200. Kegagalannya diulang oleh antrean Laravel, bukan oleh CoolPay.
 
@@ -215,7 +227,7 @@ Route::post('/webhooks/coolpay', function (Request $request) {
 })->middleware('coolpay.signature');
 ```
 
-Middleware ini tidak mencegah callback ganda; itu tugas Anda. Bila rute ada di `routes/web.php`, kecualikan dari CSRF di `bootstrap/app.php`:
+Middleware ini memeriksa tanda tangan, mode, dan `merchant_code` seperti rute bawaan (callback mode lain dijawab 200 dan tidak sampai ke rute Anda); mode callback ada di atribut `coolpay_callback_mode`. Middleware ini tidak mencegah callback ganda dan tidak menyaring `FAILED`/`EXPIRED` setelah `PAID`; itu tugas Anda. Bila rute ada di `routes/web.php`, kecualikan dari CSRF di `bootstrap/app.php`:
 
 ```php
 ->withMiddleware(function (Middleware $middleware) {

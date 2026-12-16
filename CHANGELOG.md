@@ -12,16 +12,26 @@ All notable changes to this package are documented here. The format follows
   Laravel versions can use coolpay-id/coolpay-php directly.
 
 - `CoolPayServiceProvider` with package auto-discovery and a publishable `config/coolpay.php`
-  (`COOLPAY_SECRET_KEY`, `COOLPAY_CALLBACK_SECRET`, `COOLPAY_MERCHANT_CODE`, `COOLPAY_API_BASE`,
+  (`COOLPAY_SECRET_KEY`, `COOLPAY_CALLBACK_SECRET`, `COOLPAY_CALLBACK_SECRET_OTHER_MODE`,
+  `COOLPAY_MERCHANT_CODE`, `COOLPAY_API_BASE`,
   `COOLPAY_JS_BASE`, timeouts, retries, and the callback route settings).
 - `CoolPay\Client` bound as a singleton (alias `coolpay`) and the `CoolPay` facade; requests carry
   the User-Agent `CoolPay-Laravel/1.0.0 (Laravel x; PHP y)`.
 - Callback route `POST /coolpay/callback` outside the `web` group: verifies the signature on the raw
-  body (401), refuses malformed bodies and a foreign `merchant_code` (400), dispatches
-  `PaymentSucceeded`, `PaymentFailed`, or `PaymentExpired` (all extending `CallbackReceived`), and
-  answers 200. A repeated callback for the same (reference, status) is suppressed through the cache;
-  a listener that throws answers 500 and lets CoolPay's retry fire the listeners again.
-- `coolpay.signature` middleware for applications with their own callback route.
+  body against the callback secret and the optional other mode's secret (401 when none verifies,
+  400 for a malformed body), dispatches `PaymentSucceeded`, `PaymentFailed`, or `PaymentExpired`
+  (all extending `CallbackReceived`), and answers 200. Verified callbacks that must not touch an
+  order are logged and answered 200 without events: the mode the app is not using (sandbox and live
+  share one callback URL and queue), a `sandbox` flag that disagrees with the signing secret, and a
+  foreign `merchant_code`. A repeated callback for the same (reference, status) is suppressed through
+  the cache, and `PaymentFailed`/`PaymentExpired` are not fired for a reference already seen PAID; a
+  listener that throws answers 500 and lets CoolPay's retry fire the listeners again.
+- `coolpay.signature` middleware for applications with their own callback route, with the same
+  signature, mode, and merchant checks.
+- `CoolPay\Laravel\CheckoutSessions::forOrder()`: keeps one checkout session per order and reuses it
+  while at least 20 minutes remain, otherwise creates a new one with the idempotency key
+  `<prefix>-<order>-<amount>-<attempt>` (CoolPay replays a key's answer for 24 hours).
 - Blade `@coolpayScripts` and the anonymous component `<x-coolpay::pay-button>` that opens the
   CoolPay popup and goes to `success-url` after the buyer closes it.
-- `php artisan coolpay:check`, which lists the payment methods without printing the key.
+- `php artisan coolpay:check`, which lists the payment methods without printing the key, and warns
+  when a callback secret does not fit the key's mode or the other mode's secret is missing.
