@@ -60,7 +60,24 @@ final class CallbackModeTest extends TestCase
             ->assertExactJson(['received' => true, 'ignored' => 'other_mode']);
 
         $this->assertNoEvents();
-        Log::shouldHaveReceived('info')->with('CoolPay callback ignored: it belongs to the live mode and this app uses the sandbox key.', \Mockery::type('array'))->once();
+        // A live payment ignored in sandbox is real money: a warning that names the reference.
+        Log::shouldHaveReceived('warning')->with('CoolPay live payment TRX-0001 ignored: this app uses the sandbox key. Check it and record it by hand if needed.', \Mockery::type('array'))->once();
+    }
+
+    public function testASandboxCallbackIgnoredInLiveModeIsOnlyAnInfoLine(): void
+    {
+        config([
+            'coolpay.secret_key' => self::LIVE_KEY,
+            'coolpay.callback_secret' => self::LIVE_CALLBACK_SECRET,
+            'coolpay.callback_secret_other_mode' => self::CALLBACK_SECRET,
+        ]);
+        $this->fakeEvents();
+        Log::spy();
+
+        $this->sendCallback($this->callbackBody())->assertOk()->assertExactJson(['received' => true, 'ignored' => 'other_mode']);
+
+        Log::shouldHaveReceived('info')->with('CoolPay callback ignored: it belongs to the sandbox mode and this app uses the live key.', \Mockery::type('array'))->once();
+        Log::shouldNotHaveReceived('warning');
     }
 
     public function testASandboxCallbackNeverFiresEventsWithALiveKey(): void

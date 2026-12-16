@@ -27,8 +27,10 @@ return [
     'callback_secret_other_mode' => env('COOLPAY_CALLBACK_SECRET_OTHER_MODE'),
 
     /*
-    | Optional: when set, a verified callback whose merchant_code differs is
-    | logged and answered 200 without firing events.
+    | Optional and informational: your merchant code (MRC-...). A verified
+    | callback whose merchant_code differs is logged as a warning and still
+    | applied: the signature already proves it was sent for your secret, and
+    | a typo here must never drop a payment. coolpay:check prints it.
     */
 
     'merchant_code' => env('COOLPAY_MERCHANT_CODE'),

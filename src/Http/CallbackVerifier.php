@@ -16,17 +16,19 @@ use Psr\Log\LoggerInterface;
 
 /**
  * Verifies a callback request: the signature on the raw body (against the callback secret and, when set, the
- * other mode's callback secret), the body shape, the mode, and optionally the merchant code. Used by the package
- * route and by the coolpay.signature middleware.
+ * other mode's callback secret), the body shape, and the mode. A merchant_code that differs from the configured
+ * COOLPAY_MERCHANT_CODE is only logged: the verified signature already proves the callback is for this merchant's
+ * secret, so a typo in the setting never drops a payment. Used by the package route and by the coolpay.signature
+ * middleware.
  *
  * Answers, by throwing an HttpResponseException:
  * - 500 when COOLPAY_CALLBACK_SECRET is missing or malformed (CoolPay retries). A malformed optional
  *   COOLPAY_CALLBACK_SECRET_OTHER_MODE is logged and left out, so payments of the active mode still verify;
  * - 401 when no configured secret verifies, 400 for a malformed body;
  * - 200 `{"received":true,"ignored":...}` for a verified callback that must not touch an order: one of the mode
- *   the app is not using (`other_mode`), one whose `sandbox` flag disagrees with the secret that signed it
- *   (`mode_mismatch`), or one for another merchant code (`merchant_mismatch`). Sandbox and live share one callback
- *   URL and one ordered queue, so refusing these would hold every later callback for about an hour.
+ *   the app is not using (`other_mode`), or one whose `sandbox` flag disagrees with the secret that signed it
+ *   (`mode_mismatch`). Sandbox and live share one callback URL and one ordered queue, so refusing these would hold
+ *   every later callback for about an hour.
  */
 final class CallbackVerifier
 {
@@ -70,7 +72,12 @@ final class CallbackVerifier
         $mode = (string) Webhook::verify($rawBody, $signature, $secrets);
         $context = ['reference' => $payload['reference'], 'event' => $payload['event'], 'mode' => $mode];
         if ($mode !== $activeMode) {
-            $this->logger->info('CoolPay callback ignored: it belongs to the ' . $mode . ' mode and this app uses the ' . $activeMode . ' key.', $context);
+            if ($mode === Client::MODE_LIVE && $payload['event'] === Webhook::EVENT_PAYMENT_SUCCEEDED) {
+                // Real money while the app runs sandbox: make it stand out, so the payment is found and handled.
+                $this->logger->warning('CoolPay live payment ' . $payload['reference'] . ' ignored: this app uses the sandbox key. Check it and record it by hand if needed.', $context);
+            } else {
+                $this->logger->info('CoolPay callback ignored: it belongs to the ' . $mode . ' mode and this app uses the ' . $activeMode . ' key.', $context);
+            }
             throw self::ignored('other_mode');
         }
         if (Webhook::eventMode($payload) !== $mode) {
@@ -79,9 +86,11 @@ final class CallbackVerifier
         }
 
         $merchantCode = $this->config->get('coolpay.merchant_code');
-        if (is_string($merchantCode) && $merchantCode !== '' && ($payload['merchant_code'] ?? null) !== $merchantCode) {
-            $this->logger->warning('CoolPay callback ignored: merchant_code does not match COOLPAY_MERCHANT_CODE.', $context);
-            throw self::ignored('merchant_mismatch');
+        if (is_string($merchantCode) && trim($merchantCode) !== '' && ($payload['merchant_code'] ?? null) !== trim($merchantCode)) {
+            // Informational only: never drop a verified payment because of this setting.
+            $this->logger->warning('CoolPay callback merchant_code does not match COOLPAY_MERCHANT_CODE; the callback is applied anyway. Check the setting.', $context + [
+                'merchant_code' => is_scalar($payload['merchant_code'] ?? null) ? (string) $payload['merchant_code'] : null,
+            ]);
         }
 
         $request->attributes->set(self::ATTRIBUTE, $payload);

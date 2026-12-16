@@ -195,27 +195,25 @@ final class CallbackControllerTest extends TestCase
         $this->assertNoCoolPayEvent();
     }
 
-    public function testAnotherMerchantCodeIsAcknowledgedWithoutFiringEvents(): void
+    public function testAnotherMerchantCodeIsLoggedButNeverDropsThePayment(): void
     {
+        // A typo in COOLPAY_MERCHANT_CODE must not lose payments: the verified signature already proves the merchant.
         config(['coolpay.merchant_code' => 'MRC-1000001']);
         Event::fake([PaymentSucceeded::class]);
         Log::spy();
 
-        // A verified callback that cannot be applied is answered 200: a refusal would be retried for an hour
-        // and hold every later callback in the merchant's queue.
         $this->sendCallback($this->callbackBody(['merchant_code' => 'MRC-9999999']))
             ->assertOk()
-            ->assertExactJson(['received' => true, 'ignored' => 'merchant_mismatch']);
+            ->assertExactJson(['received' => true]);
         $this->sendCallback($this->callbackBody(['reference' => 'TEST-0009', 'merchant_code' => null]))
             ->assertOk()
-            ->assertExactJson(['received' => true, 'ignored' => 'merchant_mismatch']);
-        Event::assertNotDispatched(PaymentSucceeded::class);
-        Log::shouldHaveReceived('warning')->with('CoolPay callback ignored: merchant_code does not match COOLPAY_MERCHANT_CODE.', \Mockery::on(
-            static fn (array $context): bool => $context['reference'] === 'TEST-0007'
-        ))->once();
+            ->assertExactJson(['received' => true]);
 
-        $this->sendCallback($this->callbackBody())->assertOk();
-        Event::assertDispatchedTimes(PaymentSucceeded::class, 1);
+        Event::assertDispatchedTimes(PaymentSucceeded::class, 2);
+        Log::shouldHaveReceived('warning')->with(
+            'CoolPay callback merchant_code does not match COOLPAY_MERCHANT_CODE; the callback is applied anyway. Check the setting.',
+            \Mockery::on(static fn (array $context): bool => $context['reference'] === 'TEST-0007' && $context['merchant_code'] === 'MRC-9999999')
+        )->once();
     }
 
     /**

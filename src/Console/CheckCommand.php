@@ -47,6 +47,10 @@ final class CheckCommand extends Command
             $this->line('Popup JS  : ' . CoolPayServiceProvider::jsBase());
         }
         $warnings = array_merge($warnings, $this->callbackSecrets($client->mode()));
+        $merchantCode = config('coolpay.merchant_code');
+        if (is_string($merchantCode) && trim($merchantCode) !== '') {
+            $this->line('Merchant  : ' . trim($merchantCode) . ' (informational: a callback with another code is logged, never dropped)');
+        }
         if (config('coolpay.callback.enabled', true)) {
             $this->line('Route     : POST ' . url((string) config('coolpay.callback.path', '/coolpay/callback')));
         }

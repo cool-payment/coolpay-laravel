@@ -149,6 +149,14 @@ final class CheckCommandTest extends TestCase
             ->assertExitCode(0);
     }
 
+    public function testTheMerchantCodeIsShownAsInformational(): void
+    {
+        config(['coolpay.merchant_code' => 'MRC-1000001']);
+        $this->transport->push(200, self::methods());
+
+        $this->artisan('coolpay:check')->expectsOutputToContain('Merchant  : MRC-1000001 (informational')->assertExitCode(0);
+    }
+
     public function testAMissingCallbackSecretIsReported(): void
     {
         config(['coolpay.callback_secret' => null]);
