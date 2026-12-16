@@ -29,6 +29,11 @@ use Illuminate\Support\Carbon;
  * The attempt also moves on, up to MAX_TRIES keys per call, when CoolPay refuses a key because it was used
  * with another body (a session was created but its answer was never stored, then the order changed at the
  * same amount), and when CoolPay replays a session that already expired (the stored attempt was lost).
+ *
+ * A replaced session is not dead: its bills stay payable until its own `expires_at`, and a late payment can
+ * still complete it. So the result keeps every session of the order under `sessions` (id, mode, expires_at;
+ * the newest MAX_SESSIONS), and allEnded() tells when all of them have passed their end, the earliest moment
+ * to cancel the order. A PAID callback for any of them must still be applied.
  */
 final class CheckoutSessions
 {
@@ -37,6 +42,9 @@ final class CheckoutSessions
 
     /** Keys tried per call before the refusal is passed on. */
     public const MAX_TRIES = 5;
+
+    /** Sessions kept in `sessions`, the newest last. */
+    public const MAX_SESSIONS = 20;
 
     public function __construct(private readonly Client $client)
     {
@@ -50,7 +58,7 @@ final class CheckoutSessions
      * @param array<string, mixed>      $params  the checkoutSessions->create() parameters; `amount` is required
      * @param array<string, mixed>|null $stored  what this method returned last time for this order, or null
      *
-     * @return array{id: string, token: string, amount: int, mode: string, expires_at: string, attempt: int, reused: bool}
+     * @return array{id: string, token: string, amount: int, mode: string, expires_at: string, attempt: int, reused: bool, sessions: list<array{id: string, mode: string, expires_at: string}>}
      *
      * @throws CoolPayException          when CoolPay refuses or cannot be reached
      * @throws \InvalidArgumentException when the amount, order ID, or prefix is invalid
@@ -76,6 +84,7 @@ final class CheckoutSessions
                 'expires_at' => $stored['expires_at'],
                 'attempt' => (int) self::whole($stored['attempt'] ?? null),
                 'reused' => true,
+                'sessions' => self::knownSessions($stored),
             ];
         }
 
@@ -98,7 +107,7 @@ final class CheckoutSessions
             }
         }
 
-        return [
+        $created = [
             'id' => (string) $session['id'],
             'token' => (string) $session['token'],
             'amount' => $amount,
@@ -107,6 +116,37 @@ final class CheckoutSessions
             'attempt' => $attempt,
             'reused' => false,
         ];
+        $sessions = self::knownSessions($stored);
+        $sessions = array_values(array_filter($sessions, static fn (array $known): bool => $known['id'] !== $created['id']));
+        $sessions[] = ['id' => $created['id'], 'mode' => $created['mode'], 'expires_at' => $created['expires_at']];
+
+        return $created + ['sessions' => array_slice($sessions, -self::MAX_SESSIONS)];
+    }
+
+    /**
+     * Whether every known session of the order has passed its `expires_at`: only then may the order be cancelled
+     * (a bill-level payment.failed or payment.expired is not enough). False when no session is known or an end
+     * cannot be read. A late payment can still complete an ended session, so apply a later PAID callback anyway.
+     *
+     * @param array<string, mixed>|null $stored what forOrder() returned last time for this order
+     */
+    public function allEnded(?array $stored): bool
+    {
+        $sessions = self::knownSessions($stored);
+        if ($sessions === []) {
+            return false;
+        }
+        foreach ($sessions as $session) {
+            try {
+                if (Carbon::parse($session['expires_at'])->getTimestamp() > Carbon::now()->getTimestamp()) {
+                    return false;
+                }
+            } catch (\Throwable $e) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -158,5 +198,34 @@ final class CheckoutSessions
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    /**
+     * The sessions of the order known from stored data: the `sessions` list plus the stored current session (data
+     * stored before the list existed has only that one).
+     *
+     * @param array<string, mixed>|null $stored
+     *
+     * @return list<array{id: string, mode: string, expires_at: string}>
+     */
+    private static function knownSessions(?array $stored): array
+    {
+        $known = [];
+        $entries = is_array($stored['sessions'] ?? null) ? $stored['sessions'] : [];
+        if ($stored !== null) {
+            $entries[] = $stored;
+        }
+        foreach ($entries as $entry) {
+            if (!is_array($entry) || !is_string($entry['id'] ?? null) || $entry['id'] === '' || !is_string($entry['expires_at'] ?? null)) {
+                continue;
+            }
+            $known[$entry['id']] ??= [
+                'id' => $entry['id'],
+                'mode' => is_string($entry['mode'] ?? null) ? $entry['mode'] : '',
+                'expires_at' => $entry['expires_at'],
+            ];
+        }
+
+        return array_slice(array_values($known), -self::MAX_SESSIONS);
     }
 }

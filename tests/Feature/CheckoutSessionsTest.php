@@ -53,6 +53,7 @@ final class CheckoutSessionsTest extends TestCase
         $this->assertSame([
             'id' => 'cs_1', 'token' => 'tok_1', 'amount' => 75000, 'mode' => 'sandbox',
             'expires_at' => '2026-12-16T11:00:00.000Z', 'attempt' => 1, 'reused' => false,
+            'sessions' => [['id' => 'cs_1', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:00:00.000Z']],
         ], $session);
         $this->assertSame('order-ORDER-1-75000-1', $this->transport->requests[0]->getHeader('Idempotency-Key'));
         $this->assertSame(self::PARAMS, json_decode((string) $this->transport->requests[0]->getBody(), true));
@@ -228,6 +229,64 @@ final class CheckoutSessionsTest extends TestCase
         $this->assertSame('tok_2', $session['token']);
         $this->assertSame(2, $session['attempt']);
         $this->assertSame('order-ORDER-1-75000-2', $this->transport->requests[1]->getHeader('Idempotency-Key'));
+    }
+
+    public function testAReplacedSessionIsKeptBecauseItsBillsStayPayable(): void
+    {
+        $this->transport->push(201, self::created('cs_1', 'tok_1'))->push(201, self::created('cs_2', 'tok_2', '2026-12-16T11:41:00.000Z'));
+        $first = $this->sessions()->forOrder('ORDER-1', self::PARAMS);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-16T10:41:00Z')); // cs_1 has 19 minutes left: replaced, still payable
+        $second = $this->sessions()->forOrder('ORDER-1', self::PARAMS, $first);
+        $again = $this->sessions()->forOrder('ORDER-1', self::PARAMS, $second);
+
+        $expected = [
+            ['id' => 'cs_1', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:00:00.000Z'],
+            ['id' => 'cs_2', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:41:00.000Z'],
+        ];
+        $this->assertSame($expected, $second['sessions']);
+        $this->assertTrue($again['reused']);
+        $this->assertSame($expected, $again['sessions']);
+    }
+
+    public function testTheOrderEndsOnlyWhenEverySessionHasEnded(): void
+    {
+        $sessions = $this->sessions();
+        $stored = [
+            'id' => 'cs_2', 'token' => 'tok_2', 'amount' => 75000, 'mode' => 'sandbox', 'expires_at' => '2026-12-16T12:00:00.000Z', 'attempt' => 2,
+            'sessions' => [
+                ['id' => 'cs_1', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:00:00.000Z'],
+                ['id' => 'cs_2', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T12:00:00.000Z'],
+            ],
+        ];
+
+        $this->assertFalse($sessions->allEnded($stored)); // 10:00, both open
+        Carbon::setTestNow(Carbon::parse('2026-12-16T11:30:00Z'));
+        $this->assertFalse($sessions->allEnded($stored)); // cs_1 ended, cs_2 still payable
+        Carbon::setTestNow(Carbon::parse('2026-12-16T12:00:00Z'));
+        $this->assertTrue($sessions->allEnded($stored));
+
+        $this->assertFalse($sessions->allEnded(null));
+        $this->assertFalse($sessions->allEnded(['sessions' => []]));
+        $this->assertFalse($sessions->allEnded(['id' => 'cs_x', 'expires_at' => 'not a date']));
+        // Data stored before the list existed: the current session alone.
+        $this->assertTrue($sessions->allEnded(['id' => 'cs_old', 'expires_at' => '2026-12-16T11:59:00.000Z']));
+    }
+
+    public function testOnlyTheNewestSessionsAreKept(): void
+    {
+        $list = [];
+        for ($i = 1; $i <= CheckoutSessions::MAX_SESSIONS; $i++) {
+            $list[] = ['id' => 'cs_' . $i, 'mode' => 'sandbox', 'expires_at' => '2026-12-16T09:00:00.000Z'];
+        }
+        $stored = ['id' => 'cs_20', 'token' => 'tok', 'amount' => 75000, 'mode' => 'sandbox', 'expires_at' => '2026-12-16T09:00:00.000Z', 'attempt' => 20, 'sessions' => $list];
+        $this->transport->push(201, self::created('cs_21', 'tok_21'));
+
+        $next = $this->sessions()->forOrder('ORDER-1', self::PARAMS, $stored);
+
+        $this->assertCount(CheckoutSessions::MAX_SESSIONS, $next['sessions']);
+        $this->assertSame('cs_2', $next['sessions'][0]['id']);
+        $this->assertSame('cs_21', $next['sessions'][CheckoutSessions::MAX_SESSIONS - 1]['id']);
     }
 
     public function testTheKeyPrefixAndOrderIdAreChecked(): void
