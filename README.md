@@ -53,6 +53,7 @@ php artisan coolpay:check
 ```text
 Mode      : sandbox
 API       : https://api.coolpay.id
+Popup JS  : https://coolpay.id
 Callback  : secret is set (sandbox)
 Other mode: secret is set (live)
 Route     : POST https://toko-anda.test/coolpay/callback
@@ -61,7 +62,7 @@ Methods   : 7 (7 available: va_bca, va_mandiri, va_bni, va_bri, va_permata, va_c
    INFO  CoolPay is reachable and the key works.
 ```
 
-Perintah ini tidak pernah menampilkan kunci Anda. Perintah ini memberi peringatan bila `COOLPAY_CALLBACK_SECRET` bukan untuk mode yang sama dengan kunci, bila `COOLPAY_CALLBACK_SECRET_OTHER_MODE` kosong atau bermode sama, dan bila sebuah secret tidak diawali `cp_test_whsec_` atau `cp_live_whsec_`.
+Perintah ini tidak pernah menampilkan kunci Anda. Perintah ini memberi peringatan bila `COOLPAY_CALLBACK_SECRET` bukan untuk mode yang sama dengan kunci, bila `COOLPAY_CALLBACK_SECRET_OTHER_MODE` kosong atau bermode sama, bila sebuah secret tidak diawali `cp_test_whsec_` atau `cp_live_whsec_` atau berisi spasi di tengahnya, dan bila `COOLPAY_JS_BASE` bukan alamat `https://` yang sah.
 
 ## Konfigurasi
 
@@ -69,10 +70,10 @@ Perintah ini tidak pernah menampilkan kunci Anda. Perintah ini memberi peringata
 |---|---|---|
 | `COOLPAY_SECRET_KEY` | (wajib) | Kunci rahasia API, `cp_test_sk_...` atau `cp_live_sk_...` |
 | `COOLPAY_CALLBACK_SECRET` | (wajib untuk callback) | Rahasia callback dengan mode yang sama dengan kunci, `cp_test_whsec_...` atau `cp_live_whsec_...` |
-| `COOLPAY_CALLBACK_SECRET_OTHER_MODE` | kosong (disarankan diisi) | Rahasia callback mode lainnya. Callback mode itu dijawab 200 dan diabaikan, bukan 401 |
+| `COOLPAY_CALLBACK_SECRET_OTHER_MODE` | kosong (disarankan diisi) | Rahasia callback mode lainnya. Callback mode itu dijawab 200 dan diabaikan, bukan 401. Bila isinya salah format, nilai ini dicatat sebagai error dan tidak dipakai, sementara callback mode aktif tetap diterima |
 | `COOLPAY_MERCHANT_CODE` | kosong | Bila diisi, callback dengan `merchant_code` lain dicatat, dijawab 200, dan tidak memicu event |
 | `COOLPAY_API_BASE` | `https://api.coolpay.id` | Alamat Merchant API |
-| `COOLPAY_JS_BASE` | `https://coolpay.id` | Asal skrip popup `/v1/coolpay.js` |
+| `COOLPAY_JS_BASE` | `https://coolpay.id` | Asal skrip popup `/v1/coolpay.js`. Harus `https://` (`http://` hanya untuk localhost, 127.0.0.1, dan ::1). Nilai yang tidak sah dicatat sebagai error dan diganti `https://coolpay.id`, jadi halaman tetap jalan |
 | `COOLPAY_TIMEOUT` | `30` | Batas waktu permintaan, detik |
 | `COOLPAY_CONNECT_TIMEOUT` | `10` | Batas waktu koneksi, detik |
 | `COOLPAY_MAX_RETRIES` | `2` | Percobaan ulang otomatis (0 sampai 10) |
@@ -122,13 +123,15 @@ class CheckoutController extends Controller
 }
 ```
 
-`forOrder()` mengembalikan array berisi `id`, `token`, `amount`, `mode`, `expires_at`, `attempt`, dan `reused`. Simpan array itu dan berikan lagi sebagai argumen ketiga pada panggilan berikutnya. Argumen keempat mengganti awalan kunci (bawaan `order`), misalnya bila satu akun CoolPay dipakai beberapa aplikasi.
+`forOrder()` mengembalikan array berisi `id`, `token`, `amount`, `mode`, `expires_at`, `attempt`, dan `reused`. Simpan array itu dan berikan lagi sebagai argumen ketiga pada panggilan berikutnya. `amount` dan `attempt` boleh kembali sebagai teks angka (misalnya dari tabel key-value atau Redis). Argumen keempat mengganti awalan kunci (bawaan `order`), misalnya bila satu akun CoolPay dipakai beberapa aplikasi.
+
+Nomor percobaan tersimpan tetap dipakai walaupun bagian lain data sesi rusak. `forOrder()` juga menaikkan nomor percobaan sendiri, paling banyak lima kunci per panggilan, bila CoolPay menolak kunci karena sudah dipakai dengan isi lain (`ValidationException::isIdempotencyKeyReused()`, misalnya sesi sebelumnya dibuat tetapi tidak sempat disimpan lalu isi pesanan berubah) atau mengembalikan sesi lama yang sudah kedaluwarsa.
 
 Bila Anda memanggil `$coolpay->checkoutSessions->create()` sendiri (atau lewat facade `CoolPay::checkoutSessions()`), ikuti aturan yang sama: simpan sesi, pakai lagi selama minimal 20 menit tersisa, dan buat kunci baru dengan nomor percobaan bila tidak.
 
 Catatan:
 
-- Bila nominal pesanan berubah, `forOrder()` membuat sesi baru dengan kunci baru. Kunci yang sama dengan isi berbeda ditolak (`ValidationException`).
+- Bila nominal pesanan berubah, `forOrder()` membuat sesi baru dengan kunci baru. Kunci yang sama dengan isi berbeda ditolak (`ValidationException`); `forOrder()` lalu mencoba nomor percobaan berikutnya.
 - `expires_in` minimal 600 detik, tetapi virtual account butuh sisa waktu sesi minimal 10 menit dan QRIS 15 menit saat pelanggan memilih metode. Pakai nilai yang longgar, misalnya 3600.
 - Bila muncul `CoolPay\Exception\ConflictException`, permintaan pertama dengan kunci yang sama masih diproses. Coba lagi beberapa detik kemudian dengan idempotency key yang **sama**.
 - Daftar error lengkap, utilitas `Money`, `Phone`, dan `CheckoutItems`, serta rute API lain ada di README coolpay-php.
@@ -174,7 +177,7 @@ Paket mendaftarkan `POST /coolpay/callback` (nama rute `coolpay.callback`) di lu
 3. memicu event sesuai `event`: `payment.succeeded` menjadi `PaymentSucceeded`, `payment.failed` menjadi `PaymentFailed`, `payment.expired` menjadi `PaymentExpired`;
 4. menjawab 200. Event yang tidak dikenal juga dijawab 200 tanpa memicu apa pun.
 
-Mode aplikasi mengikuti `COOLPAY_SECRET_KEY` (`cp_test_sk_` sandbox, `cp_live_sk_` live). Jawaban 500 hanya muncul bila callback secret belum diisi atau tidak diawali `cp_test_whsec_`/`cp_live_whsec_`, atau bila listener Anda melempar exception: itu kesalahan yang memang perlu diulang CoolPay.
+Mode aplikasi mengikuti `COOLPAY_SECRET_KEY` (`cp_test_sk_` sandbox, `cp_live_sk_` live). Jawaban 500 hanya muncul bila `COOLPAY_CALLBACK_SECRET` belum diisi, tidak diawali `cp_test_whsec_`/`cp_live_whsec_`, atau berisi spasi di tengahnya, atau bila listener Anda melempar exception: itu kesalahan yang memang perlu diulang CoolPay. Spasi atau baris baru di awal dan akhir secret diabaikan.
 
 Ketiga event turunan dari `CoolPay\Laravel\Events\CallbackReceived` dan membawa isi callback di `$event->payload`, ditambah pembantu `reference()`, `status()`, `merchantRef()`, `amount()`, dan `isSandbox()`.
 

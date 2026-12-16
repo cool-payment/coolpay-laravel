@@ -23,15 +23,21 @@ All notable changes to this package are documented here. The format follows
   (all extending `CallbackReceived`), and answers 200. Verified callbacks that must not touch an
   order are logged and answered 200 without events: the mode the app is not using (sandbox and live
   share one callback URL and queue), a `sandbox` flag that disagrees with the signing secret, and a
-  foreign `merchant_code`. A repeated callback for the same (reference, status) is suppressed through
+  foreign `merchant_code`. A malformed optional other-mode secret is logged and left out, so payments of
+  the active mode still verify; a malformed primary secret answers 500. A repeated callback for the same (reference, status) is suppressed through
   the cache, and `PaymentFailed`/`PaymentExpired` are not fired for a reference already seen PAID; a
   listener that throws answers 500 and lets CoolPay's retry fire the listeners again.
 - `coolpay.signature` middleware for applications with their own callback route, with the same
   signature, mode, and merchant checks.
 - `CoolPay\Laravel\CheckoutSessions::forOrder()`: keeps one checkout session per order and reuses it
   while at least 20 minutes remain, otherwise creates a new one with the idempotency key
-  `<prefix>-<order>-<amount>-<attempt>` (CoolPay replays a key's answer for 24 hours).
-- Blade `@coolpayScripts` and the anonymous component `<x-coolpay::pay-button>` that opens the
+  `<prefix>-<order>-<amount>-<attempt>` (CoolPay replays a key's answer for 24 hours). Stored `amount` and
+  `attempt` may be digit strings, a stored attempt is kept even when the rest is unusable, and the attempt
+  moves on (up to 5 keys per call) when CoolPay refuses a key used with another body or replays an
+  expired session.
+- Blade `@coolpayScripts` (from `COOLPAY_JS_BASE`, which must be https except on localhost; an invalid value
+  is logged and replaced by `https://coolpay.id`) and the anonymous component `<x-coolpay::pay-button>` that opens the
   CoolPay popup and goes to `success-url` after the buyer closes it.
 - `php artisan coolpay:check`, which lists the payment methods without printing the key, and warns
-  when a callback secret does not fit the key's mode or the other mode's secret is missing.
+  when a callback secret does not fit the key's mode or the other mode's secret is missing, and shows the
+  popup origin.
