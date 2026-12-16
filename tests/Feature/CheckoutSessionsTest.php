@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CoolPay\Laravel\Tests\Feature;
 
 use CoolPay\Client;
+use CoolPay\Exception\ValidationException;
 use CoolPay\Laravel\CheckoutSessions;
 use CoolPay\Laravel\Tests\TestCase;
 use Illuminate\Support\Carbon;
@@ -118,7 +119,8 @@ final class CheckoutSessionsTest extends TestCase
 
         return [
             'no token' => [['token' => ''] + $good],
-            'amount as text' => [['amount' => '75000'] + $good],
+            'amount formatted' => [['amount' => '75.000'] + $good],
+            'attempt not a number' => [['attempt' => 'two'] + $good],
             'expiry not a date' => [['expires_at' => 'soon'] + $good],
             'attempt missing' => [array_diff_key($good, ['attempt' => true])],
         ];
@@ -136,6 +138,96 @@ final class CheckoutSessionsTest extends TestCase
 
         $this->assertFalse($next['reused']);
         $this->assertCount(1, $this->transport->requests);
+    }
+
+    public function testDigitStringsFromStorageKeepTheAttemptCounting(): void
+    {
+        // Key-value tables, Redis, and BIGINT drivers give numbers back as strings.
+        $stored = ['id' => 'cs_3', 'token' => 'tok_3', 'amount' => '75000', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:00:00.000Z', 'attempt' => '3'];
+
+        $reused = $this->sessions()->forOrder('ORDER-1', self::PARAMS, $stored);
+        $this->assertTrue($reused['reused']);
+        $this->assertSame(75000, $reused['amount']);
+        $this->assertSame(3, $reused['attempt']);
+        $this->assertCount(0, $this->transport->requests);
+
+        // The reviewer's case: stored attempt '3' and the session expired. The next key must end in -4, not -1.
+        Carbon::setTestNow(Carbon::parse('2026-12-16T11:30:00Z'));
+        $this->transport->push(201, self::created('cs_4', 'tok_4', '2026-12-16T12:30:00.000Z'));
+        $next = $this->sessions()->forOrder('ORDER-1', self::PARAMS, $stored);
+
+        $this->assertSame('order-ORDER-1-75000-4', $this->transport->requests[0]->getHeader('Idempotency-Key'));
+        $this->assertSame(4, $next['attempt']);
+    }
+
+    public function testARecoverableAttemptIsKeptWhenTheRestOfTheStoredDataIsBroken(): void
+    {
+        $this->transport->push(201, self::created('cs_3', 'tok_3'));
+
+        $next = $this->sessions()->forOrder('ORDER-1', self::PARAMS, ['token' => null, 'attempt' => '2']);
+
+        $this->assertSame('order-ORDER-1-75000-3', $this->transport->requests[0]->getHeader('Idempotency-Key'));
+        $this->assertSame(3, $next['attempt']);
+    }
+
+    public function testAKeyUsedWithAnotherBodyMovesToTheNextAttempt(): void
+    {
+        // A session was created with attempt 1 but its answer was never stored, then an item changed at the same
+        // amount: CoolPay refuses key -1 for 24 hours.
+        $this->transport
+            ->push(422, ['errorCode' => 'validation', 'message' => 'This idempotency key was already used for a different request.'])
+            ->push(201, self::created('cs_2', 'tok_2'));
+
+        $session = $this->sessions()->forOrder('ORDER-1', self::PARAMS);
+
+        $this->assertSame(['order-ORDER-1-75000-1', 'order-ORDER-1-75000-2'], array_map(
+            static fn ($request) => $request->getHeader('Idempotency-Key'),
+            $this->transport->requests
+        ));
+        $this->assertSame(2, $session['attempt']);
+        $this->assertSame('tok_2', $session['token']);
+    }
+
+    public function testRefusedKeysAreTriedAFewTimesThenTheErrorIsPassedOn(): void
+    {
+        for ($i = 0; $i < CheckoutSessions::MAX_TRIES; $i++) {
+            $this->transport->push(422, ['errorCode' => 'validation', 'message' => 'This idempotency key was already used for a different request.']);
+        }
+
+        try {
+            $this->sessions()->forOrder('ORDER-1', self::PARAMS);
+            $this->fail('The refusal must be passed on.');
+        } catch (ValidationException $e) {
+            $this->assertTrue($e->isIdempotencyKeyReused());
+        }
+        $this->assertCount(CheckoutSessions::MAX_TRIES, $this->transport->requests);
+        $this->assertSame('order-ORDER-1-75000-5', $this->transport->requests[4]->getHeader('Idempotency-Key'));
+    }
+
+    public function testOtherValidationErrorsAreNotRetried(): void
+    {
+        $this->transport->push(422, ['errorCode' => 'validation', 'message' => 'Request validation failed', 'details' => ['issues' => [['path' => 'items.0.qty', 'message' => 'Too small']]]]);
+
+        $this->expectException(ValidationException::class);
+        try {
+            $this->sessions()->forOrder('ORDER-1', self::PARAMS);
+        } finally {
+            $this->assertCount(1, $this->transport->requests);
+        }
+    }
+
+    public function testAReplayedExpiredSessionIsNotHandedOut(): void
+    {
+        // The stored attempt was lost: key -1 replays the order's first session, which expired yesterday.
+        $this->transport
+            ->push(201, self::created('cs_old', 'tok_old', '2026-12-15T11:00:00.000Z'))
+            ->push(201, self::created('cs_2', 'tok_2'));
+
+        $session = $this->sessions()->forOrder('ORDER-1', self::PARAMS);
+
+        $this->assertSame('tok_2', $session['token']);
+        $this->assertSame(2, $session['attempt']);
+        $this->assertSame('order-ORDER-1-75000-2', $this->transport->requests[1]->getHeader('Idempotency-Key'));
     }
 
     public function testTheKeyPrefixAndOrderIdAreChecked(): void

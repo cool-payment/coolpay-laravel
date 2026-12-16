@@ -6,6 +6,7 @@ namespace CoolPay\Laravel;
 
 use CoolPay\Client;
 use CoolPay\Exception\CoolPayException;
+use CoolPay\Exception\ValidationException;
 use Illuminate\Support\Carbon;
 
 /**
@@ -22,12 +23,20 @@ use Illuminate\Support\Carbon;
  *
  * The stored session is reused while the amount and the key's mode are the same and at least
  * MIN_REMAINING_SECONDS remain (QRIS needs 15 minutes). Otherwise a new session is created with the key
- * `<prefix>-<order>-<amount>-<attempt>`, the attempt one higher than the stored one.
+ * `<prefix>-<order>-<amount>-<attempt>`, the attempt one higher than the stored one. `amount` and `attempt`
+ * may come back from storage as digit strings (key-value tables, Redis, BIGINT columns).
+ *
+ * The attempt also moves on, up to MAX_TRIES keys per call, when CoolPay refuses a key because it was used
+ * with another body (a session was created but its answer was never stored, then the order changed at the
+ * same amount), and when CoolPay replays a session that already expired (the stored attempt was lost).
  */
 final class CheckoutSessions
 {
     /** A stored session is reused only while at least this many seconds remain. */
     public const MIN_REMAINING_SECONDS = 1200;
+
+    /** Keys tried per call before the refusal is passed on. */
+    public const MAX_TRIES = 5;
 
     public function __construct(private readonly Client $client)
     {
@@ -58,23 +67,36 @@ final class CheckoutSessions
         }
 
         if ($stored !== null && $this->reusable($stored, $amount)) {
-            /** @var array{id: string, token: string, amount: int, mode: string, expires_at: string, attempt: int} $stored */
+            /** @var array{id: string, token: string, mode: string, expires_at: string} $stored */
             return [
                 'id' => $stored['id'],
                 'token' => $stored['token'],
-                'amount' => $stored['amount'],
+                'amount' => $amount,
                 'mode' => $stored['mode'],
                 'expires_at' => $stored['expires_at'],
-                'attempt' => $stored['attempt'],
+                'attempt' => (int) self::whole($stored['attempt'] ?? null),
                 'reused' => true,
             ];
         }
 
-        $previous = $stored['attempt'] ?? 0;
-        $attempt = (is_int($previous) && $previous > 0 ? $previous : 0) + 1;
-        $session = $this->client->checkoutSessions->create($params, [
-            'idempotency_key' => $keyPrefix . '-' . $orderId . '-' . $amount . '-' . $attempt,
-        ]);
+        // The stored attempt counts even when the rest of the stored data is unusable: starting again at 1 would
+        // replay the first session of this order and amount, which may have expired.
+        $attempt = (self::whole($stored['attempt'] ?? null) ?? 0) + 1;
+        for ($try = 1; ; $try++, $attempt++) {
+            try {
+                $session = $this->client->checkoutSessions->create($params, [
+                    'idempotency_key' => $keyPrefix . '-' . $orderId . '-' . $amount . '-' . $attempt,
+                ]);
+            } catch (ValidationException $e) {
+                if (!$e->isIdempotencyKeyReused() || $try >= self::MAX_TRIES) {
+                    throw $e;
+                }
+                continue;
+            }
+            if ($try >= self::MAX_TRIES || !self::replayedExpired($session)) {
+                break;
+            }
+        }
 
         return [
             'id' => (string) $session['id'],
@@ -99,7 +121,7 @@ final class CheckoutSessions
                 return false;
             }
         }
-        if (($stored['amount'] ?? null) !== $amount || $stored['mode'] !== $this->client->mode() || !is_int($stored['attempt'] ?? null)) {
+        if (self::whole($stored['amount'] ?? null) !== $amount || $stored['mode'] !== $this->client->mode() || self::whole($stored['attempt'] ?? null) === null) {
             return false;
         }
         try {
@@ -109,5 +131,32 @@ final class CheckoutSessions
         }
 
         return $expiresAt->getTimestamp() - Carbon::now()->getTimestamp() >= self::MIN_REMAINING_SECONDS;
+    }
+
+    /**
+     * A positive whole number given as an int or as a string of digits (as storage may return it), otherwise null.
+     */
+    private static function whole(mixed $value): ?int
+    {
+        if (is_string($value) && preg_match('/^[1-9][0-9]{0,17}$/', $value) === 1) {
+            $value = (int) $value;
+        }
+
+        return is_int($value) && $value > 0 ? $value : null;
+    }
+
+    /**
+     * Whether CoolPay answered with a session that is already over: a new session never is, so this is the replayed
+     * answer of an earlier request with the same key.
+     *
+     * @param array<string, mixed> $session
+     */
+    private static function replayedExpired(array $session): bool
+    {
+        try {
+            return Carbon::parse((string) ($session['expires_at'] ?? ''))->getTimestamp() <= Carbon::now()->getTimestamp();
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 }
