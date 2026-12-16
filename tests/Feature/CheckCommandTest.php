@@ -74,6 +74,56 @@ final class CheckCommandTest extends TestCase
         $this->assertSame([], $this->transport->requests);
     }
 
+    public function testBothCallbackSecretsAreReportedWithTheirModes(): void
+    {
+        config(['coolpay.callback_secret_other_mode' => 'cp_live_whsec_fake_live_secret']);
+        $this->transport->push(200, self::methods());
+
+        $exit = Artisan::call('coolpay:check');
+        $output = Artisan::output();
+
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString('Callback  : secret is set (sandbox)', $output);
+        $this->assertStringContainsString('Other mode: secret is set (live)', $output);
+        $this->assertStringNotContainsString('WARN', $output);
+        $this->assertStringNotContainsString('fake_live_secret', $output);
+    }
+
+    public function testAMissingOtherModeSecretIsAWarning(): void
+    {
+        $this->transport->push(200, self::methods());
+
+        $this->artisan('coolpay:check')
+            ->expectsOutputToContain('Other mode: not set')
+            ->expectsOutputToContain('COOLPAY_CALLBACK_SECRET_OTHER_MODE is not set')
+            ->assertExitCode(0);
+    }
+
+    public function testACallbackSecretOfAnotherModeThanTheKeyIsAWarning(): void
+    {
+        config(['coolpay.callback_secret' => 'cp_live_whsec_fake_live_secret', 'coolpay.callback_secret_other_mode' => self::CALLBACK_SECRET]);
+        $this->transport->push(200, self::methods());
+
+        $this->artisan('coolpay:check')
+            ->expectsOutputToContain('Callback  : secret is set (live)')
+            ->expectsOutputToContain('COOLPAY_CALLBACK_SECRET is a live secret but COOLPAY_SECRET_KEY is a sandbox key')
+            ->expectsOutputToContain('COOLPAY_CALLBACK_SECRET_OTHER_MODE is a sandbox secret, the same mode as the key')
+            ->assertExitCode(0);
+    }
+
+    public function testACallbackSecretWithoutAModePrefixIsAWarning(): void
+    {
+        config(['coolpay.callback_secret' => 'whsec_plain']);
+        $this->transport->push(403, ['errorCode' => 'forbidden', 'message' => 'Not allowed']);
+
+        // Shown before the API call, so also when CoolPay cannot be reached.
+        $this->artisan('coolpay:check')
+            ->expectsOutputToContain('Callback  : secret is set (unknown mode)')
+            ->expectsOutputToContain('COOLPAY_CALLBACK_SECRET does not start with cp_test_whsec_ or cp_live_whsec_')
+            ->doesntExpectOutputToContain('whsec_plain')
+            ->assertExitCode(1);
+    }
+
     public function testAMissingCallbackSecretIsReported(): void
     {
         config(['coolpay.callback_secret' => null]);
