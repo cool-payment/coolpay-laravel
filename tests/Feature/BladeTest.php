@@ -6,6 +6,7 @@ namespace CoolPay\Laravel\Tests\Feature;
 
 use CoolPay\Laravel\Tests\TestCase;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Log;
 
 final class BladeTest extends TestCase
 {
@@ -23,14 +24,51 @@ final class BladeTest extends TestCase
         $this->assertStringContainsString('src="https://coolpay.id/v1/coolpay.js"', Blade::render('@coolpayScripts'));
     }
 
-    public function testScriptsDirectiveEscapesTheBase(): void
+    public function testPlainHttpIsAllowedOnlyOnLoopback(): void
     {
-        config(['coolpay.js_base' => 'https://cdn.example.test/"><script>alert(1)</script>']);
+        config(['coolpay.js_base' => 'http://localhost:5173/']);
 
-        $html = Blade::render('@coolpayScripts');
+        $this->assertStringContainsString('src="http://localhost:5173/v1/coolpay.js"', Blade::render('@coolpayScripts'));
+    }
 
-        $this->assertStringNotContainsString('"><script>alert(1)', $html);
-        $this->assertStringContainsString('&quot;&gt;&lt;script&gt;', $html);
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function unusableBases(): array
+    {
+        return [
+            'plain http' => ['http://cdn.example.test'],
+            'markup' => ['https://cdn.example.test/"><script>alert(1)</script>'],
+            'user info' => ['https://user@cdn.example.test'],
+            'query' => ['https://cdn.example.test/?v=1'],
+            'not a URL' => ['javascript:alert(1)'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unusableBases')]
+    public function testAnUnusableBaseFallsBackToCoolPayAndIsLoggedOnce(string $base): void
+    {
+        config(['coolpay.js_base' => $base]);
+        Log::spy();
+
+        $first = Blade::render('@coolpayScripts');
+        $second = Blade::render('@coolpayScripts');
+
+        $this->assertSame('<script src="https://coolpay.id/v1/coolpay.js"></script>', trim($first));
+        $this->assertSame(trim($first), trim($second));
+        $this->assertStringNotContainsString('alert(1)', $first);
+        Log::shouldHaveReceived('error')->withArgs(
+            static fn (string $message): bool => str_starts_with($message, 'CoolPay: COOLPAY_JS_BASE must be an https URL')
+        )->once();
+    }
+
+    public function testAnEmptyBaseMeansCoolPayWithoutAnError(): void
+    {
+        config(['coolpay.js_base' => '']);
+        Log::spy();
+
+        $this->assertStringContainsString('src="https://coolpay.id/v1/coolpay.js"', Blade::render('@coolpayScripts'));
+        Log::shouldNotHaveReceived('error');
     }
 
     public function testPayButtonCarriesTheTokenAndSuccessUrl(): void

@@ -124,6 +124,31 @@ final class CheckCommandTest extends TestCase
             ->assertExitCode(1);
     }
 
+    public function testThePopupOriginIsShownAndAnUnusableOneIsAWarning(): void
+    {
+        $this->transport->push(200, self::methods())->push(200, self::methods());
+
+        $this->artisan('coolpay:check')->expectsOutputToContain('Popup JS  : https://coolpay.id')->assertExitCode(0);
+
+        config(['coolpay.js_base' => 'http://cdn.example.test']);
+        $this->artisan('coolpay:check')
+            ->expectsOutputToContain('Popup JS  : https://coolpay.id (COOLPAY_JS_BASE is not valid)')
+            ->expectsOutputToContain('COOLPAY_JS_BASE must be an https URL')
+            ->assertExitCode(0);
+    }
+
+    public function testABrokenOtherModeSecretIsReportedAsUnused(): void
+    {
+        config(['coolpay.callback_secret_other_mode' => 'cp_live_whsec_has space']);
+        $this->transport->push(200, self::methods());
+
+        $this->artisan('coolpay:check')
+            ->expectsOutputToContain('Other mode: secret is set (unknown mode)')
+            ->expectsOutputToContain('it is not used, so callbacks of the other mode will be answered 401')
+            ->doesntExpectOutputToContain('has space')
+            ->assertExitCode(0);
+    }
+
     public function testAMissingCallbackSecretIsReported(): void
     {
         config(['coolpay.callback_secret' => null]);

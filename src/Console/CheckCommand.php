@@ -8,13 +8,14 @@ use CoolPay\Client;
 use CoolPay\Exception\ApiErrorException;
 use CoolPay\Exception\AuthenticationException;
 use CoolPay\Exception\CoolPayException;
+use CoolPay\Laravel\CoolPayServiceProvider;
 use CoolPay\Webhook;
 use Illuminate\Console\Command;
 
 /**
  * `php artisan coolpay:check`: calls GET /v1/payment-methods with the configured key and prints the
- * mode and the number of payment methods. Warns when a callback secret does not fit the key's mode.
- * Keys and secrets themselves are never printed.
+ * mode and the number of payment methods. Warns when a callback secret does not fit the key's mode and
+ * when COOLPAY_JS_BASE is not a usable https URL. Keys and secrets themselves are never printed.
  */
 final class CheckCommand extends Command
 {
@@ -36,7 +37,16 @@ final class CheckCommand extends Command
 
         $this->line('Mode      : ' . $client->mode());
         $this->line('API       : ' . $client->getBaseUrl());
-        $warnings = $this->callbackSecrets($client->mode());
+        $warnings = [];
+        $jsBase = config('coolpay.js_base');
+        if ($jsBase !== null && $jsBase !== '' && CoolPayServiceProvider::validJsBase($jsBase) === null) {
+            $this->line('Popup JS  : ' . CoolPayServiceProvider::DEFAULT_JS_BASE . ' (COOLPAY_JS_BASE is not valid)');
+            $warnings[] = 'COOLPAY_JS_BASE must be an https URL (plain http only for localhost, 127.0.0.1, and ::1) without user info, '
+                . 'query, or fragment. The popup script is loaded from ' . CoolPayServiceProvider::DEFAULT_JS_BASE . ' until it is fixed.';
+        } else {
+            $this->line('Popup JS  : ' . CoolPayServiceProvider::jsBase());
+        }
+        $warnings = array_merge($warnings, $this->callbackSecrets($client->mode()));
         if (config('coolpay.callback.enabled', true)) {
             $this->line('Route     : POST ' . url((string) config('coolpay.callback.path', '/coolpay/callback')));
         }
@@ -91,7 +101,8 @@ final class CheckCommand extends Command
         } else {
             $this->line('Callback  : secret is set (' . ($primaryMode ?? 'unknown mode') . ')');
             if ($primaryMode === null) {
-                $warnings[] = 'COOLPAY_CALLBACK_SECRET does not start with cp_test_whsec_ or cp_live_whsec_: every callback will be answered 500.';
+                $warnings[] = 'COOLPAY_CALLBACK_SECRET does not start with cp_test_whsec_ or cp_live_whsec_, or has whitespace inside: '
+                    . 'every callback will be answered 500 until it is fixed.';
             } elseif ($primaryMode !== $keyMode) {
                 $warnings[] = 'COOLPAY_CALLBACK_SECRET is a ' . $primaryMode . ' secret but COOLPAY_SECRET_KEY is a ' . $keyMode
                     . ' key: ' . $keyMode . ' callbacks will be refused. Use the ' . $keyMode . ' callback secret.';
@@ -108,7 +119,8 @@ final class CheckCommand extends Command
         } else {
             $this->line('Other mode: secret is set (' . ($otherMode ?? 'unknown mode') . ')');
             if ($otherMode === null) {
-                $warnings[] = 'COOLPAY_CALLBACK_SECRET_OTHER_MODE does not start with cp_test_whsec_ or cp_live_whsec_: every callback will be answered 500.';
+                $warnings[] = 'COOLPAY_CALLBACK_SECRET_OTHER_MODE does not start with cp_test_whsec_ or cp_live_whsec_, or has whitespace '
+                    . 'inside: it is not used, so callbacks of the other mode will be answered 401 and hold the callback queue.';
             } elseif ($otherMode === $keyMode) {
                 $warnings[] = 'COOLPAY_CALLBACK_SECRET_OTHER_MODE is a ' . $otherMode . ' secret, the same mode as the key. It should be the '
                     . ($keyMode === Client::MODE_LIVE ? 'sandbox' : 'live') . ' callback secret.';

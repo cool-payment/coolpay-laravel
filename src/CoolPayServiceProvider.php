@@ -12,12 +12,19 @@ use CoolPay\Laravel\Http\Middleware\VerifyCoolPaySignature;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 
 final class CoolPayServiceProvider extends ServiceProvider
 {
     /** Version of this package, sent in the User-Agent as CoolPay-Laravel/<version>. */
     public const VERSION = '1.0.0';
+
+    /** Where the popup script is loaded from when COOLPAY_JS_BASE is not set or not valid. */
+    public const DEFAULT_JS_BASE = 'https://coolpay.id';
+
+    /** Container flag: the invalid COOLPAY_JS_BASE was logged in this request. */
+    private const JS_BASE_LOGGED = 'coolpay.js_base_logged';
 
     public function register(): void
     {
@@ -84,8 +91,47 @@ final class CoolPayServiceProvider extends ServiceProvider
      */
     public static function scriptTag(): string
     {
-        $base = rtrim((string) config('coolpay.js_base', 'https://coolpay.id'), '/');
+        return '<script src="' . e(self::jsBase() . '/v1/coolpay.js') . '"></script>';
+    }
 
-        return '<script src="' . e($base . '/v1/coolpay.js') . '"></script>';
+    /**
+     * The origin the popup script is loaded from: config coolpay.js_base when it is a valid https URL (plain http
+     * only on localhost, 127.0.0.1, and ::1), otherwise https://coolpay.id. A wrong value never breaks the page;
+     * it is logged once per request and reported by `php artisan coolpay:check`.
+     */
+    public static function jsBase(): string
+    {
+        $configured = config('coolpay.js_base');
+        if ($configured === null || $configured === '') {
+            return self::DEFAULT_JS_BASE;
+        }
+        $valid = self::validJsBase($configured);
+        if ($valid !== null) {
+            return $valid;
+        }
+        $app = app();
+        if (!$app->bound(self::JS_BASE_LOGGED)) {
+            $app->instance(self::JS_BASE_LOGGED, true);
+            Log::error('CoolPay: COOLPAY_JS_BASE must be an https URL (plain http only for localhost, 127.0.0.1, and ::1); '
+                . 'the popup script is loaded from ' . self::DEFAULT_JS_BASE . ' instead.');
+        }
+
+        return self::DEFAULT_JS_BASE;
+    }
+
+    /**
+     * The URL without a trailing slash when it is https, or plain http on a loopback host, without user info,
+     * query, or fragment; otherwise null.
+     */
+    public static function validJsBase(mixed $value): ?string
+    {
+        if (!is_string($value) || preg_match('#^(https?)://([^/\s"\'<>:@?\#\\\\]+|\[[0-9a-fA-F:]+\])(:\d{1,5})?(/[^\s"\'<>?\#\\\\]*)?$#i', $value, $match) !== 1) {
+            return null;
+        }
+        if (strtolower($match[1]) !== 'https' && !Client::isLoopbackHost(strtolower($match[2]))) {
+            return null;
+        }
+
+        return rtrim($value, '/');
     }
 }
