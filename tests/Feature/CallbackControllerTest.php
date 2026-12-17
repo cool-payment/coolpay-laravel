@@ -8,7 +8,9 @@ use CoolPay\Laravel\Events\CallbackReceived;
 use CoolPay\Laravel\Events\PaymentExpired;
 use CoolPay\Laravel\Events\PaymentFailed;
 use CoolPay\Laravel\Events\PaymentSucceeded;
+use CoolPay\Laravel\Http\Controllers\CallbackController;
 use CoolPay\Laravel\Tests\TestCase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -182,6 +184,46 @@ final class CallbackControllerTest extends TestCase
         $this->sendCallback($this->callbackBody())->assertOk()->assertJson(['duplicate' => true]);
 
         $this->assertSame(2, $attempts);
+    }
+
+    public function testARequestThatDiedInsideAListenerIsFiredAgainByTheRetry(): void
+    {
+        // A fatal error, timeout, or exit inside a listener skips every catch: all it leaves behind is the
+        // short busy mark. The payment was not recorded, so CoolPay's retry must reach the listeners again,
+        // never be answered as a duplicate.
+        $attempts = 0;
+        Event::listen(PaymentSucceeded::class, function () use (&$attempts): void {
+            $attempts++;
+        });
+        $body = $this->callbackBody();
+        $payload = json_decode($body, true);
+        $busy = 'coolpay:callback:' . sha1($payload['reference'] . '|' . $payload['status']) . ':busy';
+        Cache::store()->put($busy, time(), CallbackController::BUSY_SECONDS);
+
+        $this->sendCallback($body)->assertStatus(503)->assertExactJson(['error' => 'busy']);
+        $this->assertSame(0, $attempts);
+
+        $this->travel(CallbackController::BUSY_SECONDS + 1)->seconds();
+        $this->sendCallback($body)->assertOk()->assertExactJson(['received' => true]);
+        $this->sendCallback($body)->assertOk()->assertJson(['duplicate' => true]);
+        $this->assertSame(1, $attempts);
+    }
+
+    public function testTheCallbackIsMarkedHandledOnlyAfterTheListenersReturn(): void
+    {
+        $body = $this->callbackBody();
+        $payload = json_decode($body, true);
+        $handled = 'coolpay:callback:' . sha1($payload['reference'] . '|' . $payload['status']);
+        $seen = null;
+        Event::listen(PaymentSucceeded::class, function () use (&$seen, $handled): void {
+            $seen = Cache::store()->has($handled);
+        });
+
+        $this->sendCallback($body)->assertOk();
+
+        $this->assertFalse($seen); // not yet handled while the listener runs
+        $this->assertTrue(Cache::store()->has($handled));
+        $this->assertFalse(Cache::store()->has($handled . ':busy'));
     }
 
     public function testAnUnknownEventIsAcknowledgedWithoutFiringAnything(): void

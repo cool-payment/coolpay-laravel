@@ -23,11 +23,18 @@ use Psr\Log\LoggerInterface;
  * PaymentFailed and PaymentExpired are not fired for a reference this app has already seen PAID
  * (within the dedupe TTL): a late FAILED or EXPIRED never reaches listeners after the payment.
  *
- * A listener that throws makes the answer 500 and releases the (reference, status) mark, so
- * CoolPay's retry fires the listeners again.
+ * The (reference, status) is marked handled only AFTER every listener returned. While the listeners
+ * run, a short "busy" mark (BUSY_SECONDS) answers a second delivery of the same callback 503, so
+ * CoolPay retries it later. A listener that throws makes the answer 500 and releases the busy mark;
+ * a request that dies inside a listener (fatal error, timeout, exit) leaves only the busy mark,
+ * which expires. Either way the retry fires the listeners again: a payment the application did not
+ * record is never swallowed as a duplicate. Listeners must therefore be idempotent.
  */
 final class CallbackController
 {
+    /** How long a delivery that is being handled holds off a second delivery of the same callback. */
+    public const BUSY_SECONDS = 60;
+
     private const EVENTS = [
         Webhook::EVENT_PAYMENT_SUCCEEDED => PaymentSucceeded::class,
         Webhook::EVENT_PAYMENT_FAILED => PaymentFailed::class,
@@ -68,18 +75,25 @@ final class CallbackController
         }
 
         $key = self::markKey($payload['reference'], $payload['status']);
-        $ttl = max(60, (int) $this->config->get('coolpay.callback.dedupe_ttl', 604800));
-        if (!$store->add($key, time(), $ttl)) {
+        if ($store->has($key)) {
             return new JsonResponse(['received' => true, 'duplicate' => true]);
+        }
+        // Another delivery of this callback is still running its listeners: let CoolPay retry later.
+        if (!$store->add($key . ':busy', time(), self::BUSY_SECONDS)) {
+            return new JsonResponse(['error' => 'busy'], 503);
         }
 
         try {
             $this->events->dispatch(new $eventClass($payload));
         } catch (\Throwable $e) {
-            $store->forget($key);
+            $store->forget($key . ':busy');
 
             throw $e;
         }
+
+        $ttl = max(60, (int) $this->config->get('coolpay.callback.dedupe_ttl', 604800));
+        $store->put($key, time(), $ttl);
+        $store->forget($key . ':busy');
 
         return new JsonResponse(['received' => true]);
     }
