@@ -128,6 +128,11 @@ final class CheckoutSessions
      * (a bill-level payment.failed or payment.expired is not enough). False when no session is known or an end
      * cannot be read. A late payment can still complete an ended session, so apply a later PAID callback anyway.
      *
+     * Real money is never cancelled on an assumption: a test key cannot read a live session, so while the configured
+     * key is a test key, an order with a `live` session never counts as ended by the clock (false). It is settled once
+     * the application is back on its live key. A sandbox session under a live key still ends by its clock, and so does
+     * a session whose mode is unknown ('', older stored data).
+     *
      * @param array<string, mixed>|null $stored what forOrder() returned last time for this order
      */
     public function allEnded(?array $stored): bool
@@ -135,6 +140,13 @@ final class CheckoutSessions
         $sessions = self::knownSessions($stored);
         if ($sessions === []) {
             return false;
+        }
+        if ($this->client->mode() === 'sandbox') {
+            foreach ($sessions as $session) {
+                if ($session['mode'] === 'live') {
+                    return false;
+                }
+            }
         }
         foreach ($sessions as $session) {
             try {

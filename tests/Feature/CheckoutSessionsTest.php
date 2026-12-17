@@ -249,6 +249,32 @@ final class CheckoutSessionsTest extends TestCase
         $this->assertSame($expected, $again['sessions']);
     }
 
+    public function testALiveSessionNeverEndsByItsClockUnderATestKey(): void
+    {
+        // Real money is never cancelled on an assumption: a test key cannot read a live session.
+        Carbon::setTestNow(Carbon::parse('2027-03-01T00:00:00Z'));
+        $live = ['id' => 'cs_live', 'token' => 'tok_l', 'amount' => 75000, 'mode' => 'live', 'expires_at' => '2026-12-16T11:00:00.000Z', 'attempt' => 1];
+        $sandbox = ['id' => 'cs_sb', 'token' => 'tok_s', 'amount' => 75000, 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:00:00.000Z', 'attempt' => 1];
+        $mixed = $sandbox + ['sessions' => [
+            ['id' => 'cs_live', 'mode' => 'live', 'expires_at' => '2026-12-16T10:30:00.000Z'],
+            ['id' => 'cs_sb', 'mode' => 'sandbox', 'expires_at' => '2026-12-16T11:00:00.000Z'],
+        ]];
+        $unknown = ['id' => 'cs_old', 'expires_at' => '2026-12-16T11:00:00.000Z'];
+
+        $testKey = $this->sessions(); // cp_test_sk_ from the test environment
+        $liveKey = new CheckoutSessions(new Client('cp_live_sk_FAKEFAKEFAKEFAKE0123456789'));
+
+        $this->assertFalse($testKey->allEnded($live)); // months past its end, still not ended
+        $this->assertFalse($testKey->allEnded($mixed)); // one live session is enough
+        $this->assertTrue($testKey->allEnded($sandbox));
+        $this->assertTrue($testKey->allEnded($unknown)); // unknown mode: by the clock, as before
+
+        $this->assertTrue($liveKey->allEnded($live));
+        $this->assertTrue($liveKey->allEnded($mixed));
+        $this->assertTrue($liveKey->allEnded($sandbox)); // a sandbox session under a live key ends by its clock
+        $this->assertTrue($liveKey->allEnded($unknown));
+    }
+
     public function testTheOrderEndsOnlyWhenEverySessionHasEnded(): void
     {
         $sessions = $this->sessions();
