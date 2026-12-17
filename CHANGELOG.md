@@ -28,7 +28,10 @@ All notable changes to this package are documented here. The format follows
   other-mode secret is logged and left out, so payments of the active mode still verify; a malformed
   primary secret answers 500. A repeated callback for the same (reference, status) is suppressed
   through the cache, and `PaymentFailed`/`PaymentExpired` are not fired for a reference already seen
-  PAID; a listener that throws answers 500 and lets CoolPay's retry fire the listeners again. The route
+  PAID. A (reference, status) counts as handled only after every listener returned: a listener that
+  throws answers 500, a request that dies inside a listener leaves only a 60-second busy mark (a
+  second delivery meanwhile answers 503), and CoolPay's retry fires the listeners again, so listeners
+  must be idempotent. The route
   makes no HTTP call and takes no lock (CoolPay drops a delivery after 10 seconds); the README asks for
   `ShouldQueue` listeners for slow work and treats failed/expired as per bill, not per order.
 - `coolpay.signature` middleware for applications with their own callback route, with the same
@@ -39,7 +42,9 @@ All notable changes to this package are documented here. The format follows
   `attempt` may be digit strings, a stored attempt is kept even when the rest is unusable, and the attempt
   moves on (up to 5 keys per call) when CoolPay refuses a key used with another body or replays an
   expired session. `sessions` keeps every session of the order (bills of a replaced session stay
-  payable until its own end), and `allEnded()` tells when all of them have ended.
+  payable until its own end), and `allEnded()` tells when all of them have ended. While the
+  configured key is a test key, an order with a live session never counts as ended (a test key cannot
+  read it); a sandbox session under a live key still ends by its clock.
 - Blade `@coolpayScripts` (from `COOLPAY_JS_BASE`, which must be https except on localhost; an invalid value
   is logged and replaced by `https://coolpay.id`) and the anonymous component `<x-coolpay::pay-button>` that opens the
   CoolPay popup and goes to `success-url` after the buyer closes it.

@@ -148,6 +148,10 @@ Nomor percobaan tersimpan tetap dipakai walaupun bagian lain data sesi rusak. `f
 
 Sesi yang diganti belum mati: tagihannya tetap bisa dibayar sampai `expires_at` sesi itu, dan pembayaran terlambat tetap bisa menyelesaikannya. Karena itu `sessions` menyimpan semua sesi pesanan (`id`, `mode`, `expires_at`, paling banyak 20 yang terbaru), dan ikut tersimpan bila Anda menyimpan seluruh array hasil `forOrder()`. Callback `PaymentSucceeded` untuk sesi mana pun dari pesanan itu harus tetap diterapkan (callback membawa `merchant_ref` dan `amount`, bukan id sesi). `$sessions->allEnded($order->coolpay_session)` bernilai `true` hanya bila semua sesi yang tercatat sudah melewati `expires_at`-nya. Batalkan pesanan hanya bila `allEnded()` bernilai `true` **dan** tidak ada sesinya yang diketahui sudah dibayar: misalnya `retrieve()` mengembalikan status `completed`, atau ada `PaymentSucceeded` yang diterima tetapi belum diterapkan (nominal berbeda, pesanan terkunci). Sebelum membatalkan, sebaiknya baca setiap sesi dengan `$coolpay->checkoutSessions->retrieve($id)` dari tugas terjadwal, bukan dari callback.
 
+Uang sungguhan tidak pernah dibatalkan berdasarkan dugaan. Kunci uji tidak bisa membaca sesi live, jadi selama aplikasi Anda berjalan dengan kunci uji (`cp_test_sk_`), pesanan yang punya sesi live tidak dianggap berakhir (`allEnded()` bernilai `false`) dan tidak dibatalkan. Pesanan itu diselesaikan setelah aplikasi kembali memakai kunci live dan sesinya bisa dibaca. Sesi sandbox saat aplikasi memakai kunci live tetap berakhir menurut waktunya.
+
+Sesi yang terbaca `expired` lewat `retrieve()` baru boleh ditindaklanjuti setelah `expires_at` sesi itu ditambah sekitar dua menit, karena CoolPay mengubah sesi yang kedaluwarsa menjadi `completed` bila pembayaran masuk terlambat. Sebelum itu, anggap hasilnya belum pasti dan periksa lagi nanti.
+
 Bila Anda memanggil `$coolpay->checkoutSessions->create()` sendiri (atau lewat facade `CoolPay::checkoutSessions()`), ikuti aturan yang sama: simpan sesi, pakai lagi selama minimal 20 menit tersisa, dan buat kunci baru dengan nomor percobaan bila tidak.
 
 Catatan:
@@ -287,7 +291,9 @@ Laravel menemukan listener di `app/Listeners` secara otomatis. Bila penemuan oto
 
 ### Callback ganda
 
-CoolPay mengirim ulang callback bila server Anda tidak menjawab 2xx, dan Anda juga bisa mengirim ulang dari Dashboard. Paket mengingat pasangan (reference, status) di cache selama `COOLPAY_CALLBACK_DEDUPE_TTL`, jadi callback yang sama tidak memicu listener dua kali; jawabannya tetap 200 dengan `{"received":true,"duplicate":true}`. Bila listener melempar exception, jawabannya 500, penanda dilepas, dan percobaan ulang dari CoolPay memicu listener lagi.
+CoolPay mengirim ulang callback bila server Anda tidak menjawab 2xx, dan Anda juga bisa mengirim ulang dari Dashboard. Paket mengingat pasangan (reference, status) di cache selama `COOLPAY_CALLBACK_DEDUPE_TTL`, jadi callback yang sama tidak memicu listener dua kali; jawabannya tetap 200 dengan `{"received":true,"duplicate":true}`. Pasangan itu baru dicatat sudah ditangani **setelah** semua listener selesai tanpa error. Selama listener berjalan, pengiriman kedua untuk callback yang sama dijawab 503 (`{"error":"busy"}`, paling lama 60 detik) supaya CoolPay mencobanya lagi nanti. Bila listener melempar exception, jawabannya 500 dan percobaan ulang dari CoolPay memicu listener lagi. Bila prosesnya mati di tengah listener (fatal error, timeout, `exit`), percobaan ulang setelah 60 detik juga memicu listener lagi. Jadi pembayaran yang belum tercatat di aplikasi Anda tidak pernah dianggap callback ganda.
+
+Akibatnya listener bisa dipanggil lebih dari sekali untuk pembayaran yang sama, jadi buat listener Anda idempoten: catat pembayaran dengan cara yang aman bila diulang, misalnya `update ... where status != 'paid'` seperti contoh di atas, atau kolom `coolpay_reference` yang unik.
 
 Penanda ini hanya lapisan pertama. Listener Anda **tetap harus idempoten** dan tidak boleh menandai pesanan lunas dua kali: cache bisa dikosongkan, store `array` tidak menyimpan apa pun antar permintaan, dan satu pesanan bisa punya beberapa tagihan (`reference`) bila pelanggan berganti metode. Pakai store cache yang tahan lama (`file`, `database`, atau `redis`), dan ubah status pesanan dengan syarat seperti contoh di atas.
 
