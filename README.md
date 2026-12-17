@@ -94,6 +94,7 @@ Buat sesi di server, lalu kirim `token`-nya ke halaman. Simpan sesinya bersama p
 use App\Models\Order;
 use CoolPay\Laravel\CheckoutSessions;
 use CoolPay\Util\CheckoutItems;
+use Illuminate\Support\Facades\DB;
 
 class CheckoutController extends Controller
 {
@@ -114,20 +115,38 @@ class CheckoutController extends Controller
                 'Pesanan ' . $order->number
             ),
             'expires_in' => 3600,
-        ], $order->coolpay_session);
+        ], $order->coolpay_session); // panggilan HTTP ke CoolPay: di luar kunci dan transaksi
 
-        $order->update(['coolpay_session' => $session]); // id, token, amount, mode, expires_at, attempt
+        // Simpan di bawah kunci pesanan: baca ulang pesanan, gabungkan daftar sesinya (permintaan lain mungkin
+        // menyimpan sesi lain sementara itu), lalu periksa apakah pesanan masih menunggu pembayaran.
+        $fresh = DB::transaction(function () use ($order, $session) {
+            $locked = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $known = [];
+            foreach (array_merge($locked->coolpay_session['sessions'] ?? [], $session['sessions']) as $item) {
+                $known[$item['id']] = $item;
+            }
+            $locked->update(['coolpay_session' => ['sessions' => array_values($known)] + $session]);
 
-        return view('checkout', ['order' => $order, 'token' => $session['token']]);
+            return $locked;
+        });
+
+        if ($fresh->status !== 'pending') {
+            // Sudah dibayar atau dibatalkan sementara itu: sesi tetap tercatat, tetapi jangan berikan token.
+            return redirect()->route('orders.show', $fresh);
+        }
+
+        return view('checkout', ['order' => $fresh, 'token' => $session['token']]);
     }
 }
 ```
+
+Simpan hasil `forOrder()` di dalam transaksi database atau kunci yang sama dengan tempat Anda memeriksa ulang bahwa pesanan masih menunggu pembayaran, seperti contoh di atas. Panggilan ke CoolPay sendiri jangan dilakukan di dalam kunci itu.
 
 `forOrder()` mengembalikan array berisi `id`, `token`, `amount`, `mode`, `expires_at`, `attempt`, `reused`, dan `sessions`. Simpan array itu dan berikan lagi sebagai argumen ketiga pada panggilan berikutnya. `amount` dan `attempt` boleh kembali sebagai teks angka (misalnya dari tabel key-value atau Redis). Argumen keempat mengganti awalan kunci (bawaan `order`), misalnya bila satu akun CoolPay dipakai beberapa aplikasi.
 
 Nomor percobaan tersimpan tetap dipakai walaupun bagian lain data sesi rusak. `forOrder()` juga menaikkan nomor percobaan sendiri, paling banyak lima kunci per panggilan, bila CoolPay menolak kunci karena sudah dipakai dengan isi lain (`ValidationException::isIdempotencyKeyReused()`, misalnya sesi sebelumnya dibuat tetapi tidak sempat disimpan lalu isi pesanan berubah) atau mengembalikan sesi lama yang sudah kedaluwarsa.
 
-Sesi yang diganti belum mati: tagihannya tetap bisa dibayar sampai `expires_at` sesi itu, dan pembayaran terlambat tetap bisa menyelesaikannya. Karena itu `sessions` menyimpan semua sesi pesanan (`id`, `mode`, `expires_at`, paling banyak 20 yang terbaru), dan ikut tersimpan bila Anda menyimpan seluruh array hasil `forOrder()`. Callback `PaymentSucceeded` untuk sesi mana pun dari pesanan itu harus tetap diterapkan (callback membawa `merchant_ref` dan `amount`, bukan id sesi). `$sessions->allEnded($order->coolpay_session)` bernilai `true` hanya bila semua sesi yang tercatat sudah melewati `expires_at`-nya; baru setelah itu pesanan boleh dibatalkan.
+Sesi yang diganti belum mati: tagihannya tetap bisa dibayar sampai `expires_at` sesi itu, dan pembayaran terlambat tetap bisa menyelesaikannya. Karena itu `sessions` menyimpan semua sesi pesanan (`id`, `mode`, `expires_at`, paling banyak 20 yang terbaru), dan ikut tersimpan bila Anda menyimpan seluruh array hasil `forOrder()`. Callback `PaymentSucceeded` untuk sesi mana pun dari pesanan itu harus tetap diterapkan (callback membawa `merchant_ref` dan `amount`, bukan id sesi). `$sessions->allEnded($order->coolpay_session)` bernilai `true` hanya bila semua sesi yang tercatat sudah melewati `expires_at`-nya. Batalkan pesanan hanya bila `allEnded()` bernilai `true` **dan** tidak ada sesinya yang diketahui sudah dibayar: misalnya `retrieve()` mengembalikan status `completed`, atau ada `PaymentSucceeded` yang diterima tetapi belum diterapkan (nominal berbeda, pesanan terkunci). Sebelum membatalkan, sebaiknya baca setiap sesi dengan `$coolpay->checkoutSessions->retrieve($id)` dari tugas terjadwal, bukan dari callback.
 
 Bila Anda memanggil `$coolpay->checkoutSessions->create()` sendiri (atau lewat facade `CoolPay::checkoutSessions()`), ikuti aturan yang sama: simpan sesi, pakai lagi selama minimal 20 menit tersisa, dan buat kunci baru dengan nomor percobaan bila tidak.
 
@@ -183,7 +202,9 @@ Mode aplikasi mengikuti `COOLPAY_SECRET_KEY` (`cp_test_sk_` sandbox, `cp_live_sk
 
 Ketiga event turunan dari `CoolPay\Laravel\Events\CallbackReceived` dan membawa isi callback di `$event->payload`, ditambah pembantu `reference()`, `status()`, `merchantRef()`, `amount()`, dan `isSandbox()`.
 
-`PaymentFailed` dan `PaymentExpired` berlaku untuk satu **tagihan** (`reference`), bukan untuk pesanan. Dalam sesi yang sama pelanggan bisa memilih metode lain dan membayar tagihan baru, dan tagihan sesi lama tetap bisa dibayar sampai `expires_at` sesi itu. Anggap pesanan belum dibayar sampai semua sesinya berakhir. Jangan membatalkan pesanan atau mengembalikan stok karena satu tagihan gagal atau kedaluwarsa; batalkan hanya bila `CheckoutSessions::allEnded()` bernilai `true` (lihat [Membuat sesi checkout](#membuat-sesi-checkout)), dan tetap terima `PaymentSucceeded` yang datang terlambat.
+**Satu URL callback untuk semua pembayaran akun.** Selain pembayaran sesi checkout, URL callback akun Anda juga menerima pembayaran lewat link pembayaran (ada `payment_link_id` dan `payment_link_code`), pembayaran ke kode bayar terbuka (`payment_type` bernilai `open`, dengan `parent_reference`), dan transaksi langsung lewat API. Paket memicu event untuk semuanya. Aplikasi yang hanya membuat sesi checkout harus mengabaikan dua jenis pertama (cukup kembali dari listener) dan mencocokkan pembayaran dengan `merchant_ref`, `amount`, dan sesi yang Anda simpan untuk pesanan itu, seperti contoh di bawah.
+
+`PaymentFailed` dan `PaymentExpired` berlaku untuk satu **tagihan** (`reference`), bukan untuk pesanan. Dalam sesi yang sama pelanggan bisa memilih metode lain dan membayar tagihan baru, dan tagihan sesi lama tetap bisa dibayar sampai `expires_at` sesi itu. Anggap pesanan belum dibayar sampai semua sesinya berakhir. Jangan membatalkan pesanan atau mengembalikan stok karena satu tagihan gagal atau kedaluwarsa; batalkan hanya bila `CheckoutSessions::allEnded()` bernilai `true` dan tidak ada sesi yang diketahui sudah dibayar (lihat [Membuat sesi checkout](#membuat-sesi-checkout)), dan tetap terima `PaymentSucceeded` yang datang terlambat.
 
 **Batas waktu callback.** CoolPay menunggu jawaban paling lama 10 detik. Lewat dari itu, pengiriman dianggap gagal, diulang, dan menahan callback lain di antrean akun Anda. Jadi listener harus cepat:
 
@@ -203,9 +224,22 @@ class MarkOrderPaid
 {
     public function handle(PaymentSucceeded $event): void
     {
+        // Link pembayaran dan kode bayar terbuka akun yang sama: bukan pesanan dari checkout ini.
+        if (isset($event->payload['payment_link_id']) || ($event->payload['payment_type'] ?? null) === 'open') {
+            return;
+        }
+
         $order = Order::where('number', $event->merchantRef())->first();
-        if ($order === null || $event->amount() !== $order->total) {
-            return; // pesanan tidak dikenal atau nominal berbeda: jangan tandai lunas
+        $stored = $order?->coolpay_session;
+        $mode = $event->isSandbox() ? 'sandbox' : 'live';
+        if ($order === null || $stored === null || ($stored['mode'] ?? null) !== $mode) {
+            return; // pesanan tidak dikenal atau tidak punya sesi CoolPay di mode ini
+        }
+        if ($event->amount() !== $order->total) {
+            // Nominal berbeda: jangan tandai lunas, tetapi beri tahu staf (sekali per reference).
+            $order->notes()->firstOrCreate(['text' => 'Pembayaran CoolPay ' . $event->reference() . ' Rp ' . $event->amount() . ' tidak cocok, periksa manual']);
+
+            return;
         }
 
         // Ubah hanya bila belum lunas, dalam satu query, supaya aman bila callback datang dua kali.
@@ -244,7 +278,7 @@ class NoteBillEnded
         $order->notes()->create(['text' => 'Tagihan ' . $event->reference() . ' ' . $event->status()]);
 
         // Jangan batalkan atau kembalikan stok di sini. Pembatalan dilakukan oleh tugas terjadwal Anda,
-        // hanya bila $this->sessions->allEnded($order->coolpay_session) bernilai true.
+        // hanya bila $this->sessions->allEnded($order->coolpay_session) bernilai true dan tidak ada sesi yang sudah dibayar.
     }
 }
 ```
