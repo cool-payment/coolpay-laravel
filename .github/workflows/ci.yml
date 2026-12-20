@@ -23,10 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # coolpay-id/coolpay-php is a path repository (../coolpay-php) until it is on Packagist.
+      # cool-payment/coolpay-php is a path repository (../coolpay-php) until it is on Packagist.
       - uses: actions/checkout@v4
         with:
-          repository: coolpay-id/coolpay-php
+          repository: cool-payment/coolpay-php
           path: coolpay-php
 
       - name: Place coolpay-php next to this package

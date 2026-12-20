@@ -2,7 +2,7 @@
   "name": "coolpay-laravel-e2e",
   "version": "1.0.0",
   "private": true,
-  "description": "End-to-end test of a Laravel shop that uses coolpay-id/coolpay-laravel, against a CoolPay dev or sandbox stack.",
+  "description": "End-to-end test of a Laravel shop that uses cool-payment/coolpay-laravel, against a CoolPay dev or sandbox stack.",
   "license": "MIT",
   "scripts": {
     "test": "playwright test"

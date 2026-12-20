@@ -1,5 +1,5 @@
 {
-    "name": "coolpay-id/coolpay-laravel",
+    "name": "cool-payment/coolpay-laravel",
     "description": "Laravel integration for the CoolPay payment gateway: client binding and facade, a signed callback route with events, a Blade popup button, and an artisan check.",
     "type": "library",
     "license": "MIT",
@@ -21,7 +21,7 @@
     ],
     "require": {
         "php": "^8.2",
-        "coolpay-id/coolpay-php": "^1.0",
+        "cool-payment/coolpay-php": "^1.0",
         "illuminate/console": "^12.0 || ^13.0",
         "illuminate/contracts": "^12.0 || ^13.0",
         "illuminate/http": "^12.0 || ^13.0",
@@ -60,7 +60,7 @@
             "options": {
                 "symlink": true,
                 "versions": {
-                    "coolpay-id/coolpay-php": "1.0.0"
+                    "cool-payment/coolpay-php": "1.0.1"
                 }
             }
         }

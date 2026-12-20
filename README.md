@@ -1,6 +1,6 @@
 # CoolPay untuk Laravel
 
-Paket Laravel resmi untuk menerima pembayaran CoolPay (QRIS dan Virtual Account) di aplikasi Laravel Anda. Paket ini membungkus [coolpay-id/coolpay-php](https://github.com/cool-payment/coolpay-php) dan menambahkan:
+Paket Laravel resmi untuk menerima pembayaran CoolPay (QRIS dan Virtual Account) di aplikasi Laravel Anda. Paket ini membungkus [cool-payment/coolpay-php](https://github.com/cool-payment/coolpay-php) dan menambahkan:
 
 - `CoolPay\Client` di container (singleton) dan facade `CoolPay`.
 - Rute callback siap pakai. Rute ini memeriksa tanda tangan, lalu memicu event `PaymentSucceeded`, `PaymentFailed`, dan `PaymentExpired`.
@@ -14,12 +14,12 @@ Paket Laravel resmi untuk menerima pembayaran CoolPay (QRIS dan Virtual Account)
 - Laravel 12 atau 13
 - Akun merchant CoolPay. Kunci rahasia dan callback secret ada di Dashboard CoolPay, menu **Integrasi**.
 
-Jika aplikasi Anda memakai Laravel versi lama (10 atau 11, yang sudah tidak mendapat perbaikan keamanan), pakai [coolpay-id/coolpay-php](https://github.com/cool-payment/coolpay-php) langsung. Library itu jalan di PHP 7.4 ke atas dan tidak butuh Laravel.
+Jika aplikasi Anda memakai Laravel versi lama (10 atau 11, yang sudah tidak mendapat perbaikan keamanan), pakai [cool-payment/coolpay-php](https://github.com/cool-payment/coolpay-php) langsung. Library itu jalan di PHP 7.4 ke atas dan tidak butuh Laravel.
 
 ## Instalasi
 
 ```bash
-composer require coolpay-id/coolpay-laravel
+composer require cool-payment/coolpay-laravel
 ```
 
 Paket terdaftar otomatis (package auto-discovery). Tambahkan kunci ke `.env`:

@@ -18,7 +18,7 @@ use Illuminate\Support\ServiceProvider;
 final class CoolPayServiceProvider extends ServiceProvider
 {
     /** Version of this package, sent in the User-Agent as CoolPay-Laravel/<version>. */
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.0.1';
 
     /** Where the popup script is loaded from when COOLPAY_JS_BASE is not set or not valid. */
     public const DEFAULT_JS_BASE = 'https://coolpay.id';

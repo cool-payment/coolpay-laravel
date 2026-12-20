@@ -4,6 +4,14 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-20
+
+### Changed
+
+- The Composer package is now `cool-payment/coolpay-laravel` and requires `cool-payment/coolpay-php`, after the
+  GitHub organization. The code is the same as 1.0.0; the old name `coolpay-id/coolpay-laravel` was never
+  published.
+
 ## [1.0.0] - 2026-12-19
 
 ### Added
