@@ -421,6 +421,16 @@ public function test_paid_callback_marks_the_order_paid(): void
 
 Untuk tes tanpa jaringan, daftarkan transport palsu (fake) yang mengimplementasikan `CoolPay\Http\TransportInterface` di container. Lakukan ini sebelum `Client` pertama dibuat: `$this->app->instance(TransportInterface::class, $fake)`.
 
+## Pakai AI?
+
+Coding dengan asisten AI seperti Claude Code, Codex, Cursor, Gemini CLI, atau GitHub Copilot? Pasang skill CoolPay di folder proyek Anda. Skill ini menuntun AI memasang paket ini dengan benar: API key tetap di server, callback diperiksa, dan hasilnya diuji di sandbox.
+
+```bash
+npx skills add cool-payment/skills
+```
+
+Panduan lengkap: [coolpay.id/docs/ai-coding](https://coolpay.id/docs/ai-coding).
+
 ## Pengembangan
 
 ```bash
